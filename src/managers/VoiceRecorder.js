@@ -779,9 +779,9 @@ class VoiceRecorder {
                     guildState.pendingUploads.set(retryId, pendingEntry);
                     const DataStore = require('../utils/DataStore');
                     const ds = new DataStore(this.guildId);
-                    const dsData = ds.load();
+                    const dsData = await ds.load();
                     dsData.pendingUploads[retryId] = pendingEntry;
-                    ds.save(dsData);
+                    await ds.save(dsData);
 
                     const retryButton = new ButtonBuilder()
                         .setCustomId(retryId)
@@ -874,13 +874,13 @@ class VoiceRecorder {
         const recordingId = meta.sessionId || `rec_${Date.now()}`;
         const mp3SizeBytes = existsSync(resolvedMp3) ? statSync(resolvedMp3).size : 0;
         const attachHtml = (process.env.ATTACH_HTML_REPORT || 'true').toLowerCase() !== 'false';
-        const webPanelUrl = (process.env.WEB_PANEL_URL || '').replace(/\/+$/, '');
+        const webPanelUrl = (process.env.WEB_PANEL_URL || process.env.BETTER_AUTH_URL || '').replace(/\/+$/, '');
         const webReportLink = webPanelUrl ? `\nWeb Panel: [View interactive report](${webPanelUrl}/#/recordings/${recordingId})` : '';
 
-        // If AI transcription isn't configured, still persist to SQLite and generate HTML if requested
+        // If AI transcription isn't configured, still persist to PostgreSQL and generate HTML if requested
         if (!isTranscriptionEnabled()) {
             const { speakers: basicSpeakers } = computeSpeakerMetrics([], participantNames);
-            db.saveRecording({
+            await db.saveRecording({
                 id: recordingId,
                 guildId: this.guildId,
                 channelId: meta.voiceChannelId || null,
@@ -1024,9 +1024,9 @@ class VoiceRecorder {
                 providerName: summaryProviderName
             });
 
-            // Save full call intelligence record into SQLite for the Web Panel
+            // Save full call intelligence record into PostgreSQL for the Web Panel
             const { speakers: computedSpeakers } = computeSpeakerMetrics(segments, participantNames);
-            db.saveRecording({
+            await db.saveRecording({
                 id: recordingId,
                 guildId: this.guildId,
                 channelId: meta.voiceChannelId || null,

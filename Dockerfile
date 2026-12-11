@@ -21,7 +21,7 @@ COPY src ./src
 COPY scripts ./scripts
 
 # Persisted data (mounted as volumes in docker-compose.yml)
-RUN mkdir -p /app/recordings /app/data /app/src/config/guilds \
+RUN mkdir -p /app/recordings /app/src/config/guilds \
     && chown -R node:node /app
 
 EXPOSE 3000

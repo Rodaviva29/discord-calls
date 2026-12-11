@@ -26,9 +26,12 @@ module.exports = {
             }
         }
 
-        // Sync connected guild metadata into SQLite
+        // Initialize PostgreSQL schema & migrate any legacy JSON guild files
+        await db.initDatabase();
+
+        // Sync connected guild metadata into PostgreSQL
         for (const [, guild] of client.guilds.cache) {
-            db.ensureGuildRow(guild.id, {
+            await db.ensureGuildRow(guild.id, {
                 name: guild.name,
                 iconUrl: guild.iconURL({ size: 64 }) || null
             });
@@ -39,11 +42,11 @@ module.exports = {
         await client.channelManager.initialize();
 
         const baseRecordingsDir = getBaseRecordingsDir();
-        const guildIds = DataStore.listGuildIds();
+        const guildIds = await DataStore.listGuildIds();
 
         for (const guildId of guildIds) {
             const ds = new DataStore(guildId);
-            const savedData = ds.load();
+            const savedData = await ds.load();
             const state = client.getGuildState(guildId);
 
             if (savedData.recordingStorage) {
@@ -79,7 +82,7 @@ module.exports = {
                         mutated = true;
                     }
                 }
-                if (mutated) ds.save(savedData);
+                if (mutated) await ds.save(savedData);
             }
         }
 
@@ -90,7 +93,7 @@ module.exports = {
 
         // Start Web Panel HTTP server if enabled
         if ((process.env.WEB_PANEL_ENABLED || 'true').toLowerCase() !== 'false') {
-            client.webServer = startWebServer(client);
+            client.webServer = await startWebServer(client);
         }
 
         console.log(`System active (${guildIds.length} configured guild(s))`);

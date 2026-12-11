@@ -124,7 +124,7 @@ module.exports = {
             }
 
             const dataStore = new DataStore(guildId);
-            const data = dataStore.load();
+            const data = await dataStore.load();
 
             data.recording = {
                 voiceChannelId: voiceChannel.id,
@@ -132,7 +132,7 @@ module.exports = {
                 threadId: logChannel.isThread() ? logChannel.id : null
             };
 
-            dataStore.save(data);
+            await dataStore.save(data);
             guildState.recordingConfig = data.recording;
 
             return interaction.reply({
@@ -177,9 +177,9 @@ module.exports = {
 
             const storageConfig = { mode, folder };
             const dataStore = new DataStore(guildId);
-            const data = dataStore.load();
+            const data = await dataStore.load();
             data.recordingStorage = storageConfig;
-            dataStore.save(data);
+            await dataStore.save(data);
             guildState.recordingStorage = storageConfig;
 
             return interaction.reply({
@@ -310,9 +310,9 @@ module.exports = {
 
         if (sub === 'disable') {
             const dataStore = new DataStore(guildId);
-            const data = dataStore.load();
+            const data = await dataStore.load();
             data.recording = null;
-            dataStore.save(data);
+            await dataStore.save(data);
             guildState.recordingConfig = null;
 
             return interaction.reply({

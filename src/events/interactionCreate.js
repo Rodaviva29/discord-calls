@@ -160,10 +160,10 @@ module.exports = {
             guildState.pendingUploads.delete(interaction.customId);
             try {
                 const ds = new DataStore(guildId);
-                const dsData = ds.load();
+                const dsData = await ds.load();
                 if (dsData.pendingUploads) {
                     delete dsData.pendingUploads[interaction.customId];
-                    ds.save(dsData);
+                    await ds.save(dsData);
                 }
             } catch {}
 

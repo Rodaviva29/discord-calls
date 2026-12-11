@@ -1,22 +1,49 @@
 const crypto = require('crypto');
+const { PermissionFlagsBits } = require('discord.js');
+const db = require('../db/database');
 
-const COOKIE_NAME = 'dc_session';
-const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
-
+let authInstance = null;
+let nodeHandler = null;
+let fromNodeHeadersFn = null;
 let ephemeralSecret = null;
 
 function isAuthDisabled() {
     return (process.env.WEB_PANEL_AUTH || '').toLowerCase() === 'none';
 }
 
-function getPanelSecret() {
-    const configured = process.env.WEB_PANEL_SECRET?.trim();
-    if (configured) return configured;
+function isDiscordOAuthConfigured() {
+    return Boolean(process.env.DISCORD_CLIENT_ID?.trim() && process.env.DISCORD_CLIENT_SECRET?.trim());
+}
+
+function getBaseUrl() {
+    const raw = process.env.BETTER_AUTH_URL?.trim()
+        || process.env.WEB_PANEL_URL?.trim()
+        || `http://localhost:${process.env.WEB_PANEL_PORT || '3000'}`;
+    return raw.replace(/\/+$/, '');
+}
+
+function getAuthSecret() {
+    const configured = process.env.BETTER_AUTH_SECRET?.trim();
+    if (configured && configured.length >= 32) return configured;
+    if (configured) {
+        // Stretch shorter configured secrets deterministically to 32+ bytes so Better Auth accepts them
+        return crypto.createHash('sha256').update(configured).digest('hex');
+    }
     if (!ephemeralSecret) {
-        ephemeralSecret = crypto.randomBytes(18).toString('base64url');
-        console.log(`[WebPanel] WEB_PANEL_SECRET not set. Generated one-time access token: ${ephemeralSecret}`);
+        ephemeralSecret = crypto.randomBytes(32).toString('hex');
+        console.warn('[Auth] BETTER_AUTH_SECRET is not set. Using an ephemeral secret (sessions will reset on restart).');
     }
     return ephemeralSecret;
+}
+
+function getAdminIds() {
+    const raw = process.env.WEB_PANEL_ADMIN_IDS || '';
+    const ids = new Set();
+    for (const part of raw.split(',')) {
+        const clean = part.trim();
+        if (clean) ids.add(clean);
+    }
+    return ids;
 }
 
 function timingSafeEqualStr(a, b) {
@@ -26,75 +53,196 @@ function timingSafeEqualStr(a, b) {
     return crypto.timingSafeEqual(bufA, bufB);
 }
 
-function signToken(payloadStr, secret) {
-    return crypto.createHmac('sha256', secret).update(payloadStr).digest('base64url');
-}
+/**
+ * Initialize Better Auth backed by the shared PostgreSQL pool and Discord OAuth2.
+ */
+async function initAuth({ skipMigrations = false, forceReinit = false } = {}) {
+    if (authInstance && !forceReinit) return authInstance;
 
-function createSessionCookie(secret) {
-    const exp = Date.now() + SESSION_TTL_MS;
-    const payload = `admin:${exp}`;
-    const sig = signToken(payload, secret);
-    const value = `${payload}.${sig}`;
-    return `${COOKIE_NAME}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`;
-}
+    const [{ betterAuth }, { toNodeHandler, fromNodeHeaders }, { getMigrations }] = await Promise.all([
+        import('better-auth'),
+        import('better-auth/node'),
+        import('better-auth/db/migration')
+    ]);
 
-function clearSessionCookie() {
-    return `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`;
-}
+    fromNodeHeadersFn = fromNodeHeaders;
 
-function parseCookies(header) {
-    const out = {};
-    if (!header) return out;
-    for (const part of header.split(';')) {
-        const idx = part.indexOf('=');
-        if (idx === -1) continue;
-        const k = part.slice(0, idx).trim();
-        const v = part.slice(idx + 1).trim();
-        if (k) out[k] = decodeURIComponent(v);
+    const baseURL = getBaseUrl();
+    const extraOrigins = (process.env.BETTER_AUTH_TRUSTED_ORIGINS || '')
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean);
+    const trustedOrigins = [...new Set([baseURL, ...extraOrigins])];
+
+    const discordConfigured = isDiscordOAuthConfigured();
+    const socialProviders = discordConfigured
+        ? {
+            discord: {
+                clientId: process.env.DISCORD_CLIENT_ID.trim(),
+                clientSecret: process.env.DISCORD_CLIENT_SECRET.trim(),
+                scope: ['identify', 'guilds']
+            }
+        }
+        : {};
+
+    const pool = db.getPool();
+
+    authInstance = betterAuth({
+        database: pool,
+        baseURL,
+        basePath: '/api/auth',
+        secret: getAuthSecret(),
+        trustedOrigins,
+        socialProviders
+    });
+
+    nodeHandler = toNodeHandler(authInstance);
+
+    const shouldMigrate = !skipMigrations && (process.env.SKIP_AUTH_MIGRATIONS || '').toLowerCase() !== 'true';
+    if (shouldMigrate) {
+        try {
+            const { runMigrations } = await getMigrations(authInstance.options);
+            await runMigrations();
+            console.log('[Auth] Better Auth PostgreSQL tables ready');
+        } catch (err) {
+            console.error('[Auth] Better Auth migration failed:', err.message);
+        }
     }
-    return out;
+
+    if (!discordConfigured && !isAuthDisabled()) {
+        console.warn('[Auth] DISCORD_CLIENT_ID / DISCORD_CLIENT_SECRET not configured. Discord OAuth2 sign-in is disabled.');
+    }
+
+    return authInstance;
 }
 
-function isAuthenticated(req) {
-    if (isAuthDisabled()) return true;
+function getAuth() {
+    return authInstance;
+}
 
-    const secret = getPanelSecret();
+function resetAuthForTests() {
+    authInstance = null;
+    nodeHandler = null;
+}
 
-    // 1. Check Authorization: Bearer <secret>
+/**
+ * Forward /api/auth/* requests (sign-in, callback, sign-out, session) to Better Auth.
+ */
+async function handleBetterAuthRequest(req, res) {
+    if (!nodeHandler) {
+        await initAuth();
+    }
+    return nodeHandler(req, res);
+}
+
+/**
+ * Resolve the authenticated user for an incoming HTTP request.
+ * Supports:
+ * 1. WEB_PANEL_AUTH=none (local development bypass)
+ * 2. Authorization: Bearer <WEB_PANEL_API_KEY> (headless/automation API key)
+ * 3. Better Auth Discord OAuth2 session cookie
+ */
+async function getRequestSession(req) {
+    if (isAuthDisabled()) {
+        return {
+            authenticated: true,
+            user: { id: 'local-dev', name: 'Local Admin', email: null, image: null },
+            discordUserId: null,
+            isSuperAdmin: true,
+            method: 'none'
+        };
+    }
+
+    // Optional Bearer API key for scripts / CI / headless access
+    const apiKey = process.env.WEB_PANEL_API_KEY?.trim();
     const authHeader = req.headers.authorization || '';
-    if (authHeader.startsWith('Bearer ')) {
+    if (apiKey && authHeader.startsWith('Bearer ')) {
         const token = authHeader.slice(7).trim();
-        if (timingSafeEqualStr(token, secret)) return true;
+        if (timingSafeEqualStr(token, apiKey)) {
+            return {
+                authenticated: true,
+                user: { id: 'api-key', name: 'API Key', email: null, image: null },
+                discordUserId: null,
+                isSuperAdmin: true,
+                method: 'api_key'
+            };
+        }
     }
 
-    // 2. Check signed session cookie
-    const cookies = parseCookies(req.headers.cookie);
-    const raw = cookies[COOKIE_NAME];
-    if (!raw) return false;
+    if (!authInstance || !fromNodeHeadersFn) {
+        return { authenticated: false, user: null, discordUserId: null, isSuperAdmin: false, method: null };
+    }
 
-    const dotIdx = raw.lastIndexOf('.');
-    if (dotIdx === -1) return false;
+    try {
+        const result = await authInstance.api.getSession({
+            headers: fromNodeHeadersFn(req.headers)
+        });
 
-    const payload = raw.slice(0, dotIdx);
-    const sig = raw.slice(dotIdx + 1);
-    const expectedSig = signToken(payload, secret);
-    if (!timingSafeEqualStr(sig, expectedSig)) return false;
+        if (result?.user) {
+            const discordUserId = await db.getDiscordAccountIdByUserId(result.user.id);
+            const isSuperAdmin = Boolean(discordUserId && getAdminIds().has(discordUserId));
+            return {
+                authenticated: true,
+                user: {
+                    id: result.user.id,
+                    name: result.user.name || 'Discord User',
+                    email: result.user.email || null,
+                    image: result.user.image || null
+                },
+                discordUserId,
+                isSuperAdmin,
+                method: 'discord'
+            };
+        }
+    } catch (err) {
+        console.error('[Auth] Failed resolving session:', err.message);
+    }
 
-    const [, expStr] = payload.split(':');
-    const exp = Number(expStr);
-    return Number.isFinite(exp) && exp > Date.now();
+    return { authenticated: false, user: null, discordUserId: null, isSuperAdmin: false, method: null };
 }
 
-function verifySecret(candidate) {
-    if (isAuthDisabled()) return true;
-    return timingSafeEqualStr(candidate, getPanelSecret());
+/**
+ * Determine which guilds the current session is authorized to view & manage.
+ * Returns null if the user is a global super-admin (unrestricted), or string[] of guild IDs.
+ */
+async function getAccessibleGuildIds(client, session) {
+    if (!session?.authenticated) return [];
+    if (session.isSuperAdmin) return null;
+    if (!session.discordUserId || !client?.guilds?.cache) return [];
+
+    const allowed = [];
+    for (const [guildId, guild] of client.guilds.cache) {
+        try {
+            let member = guild.members.cache.get(session.discordUserId);
+            if (!member) {
+                member = await guild.members.fetch(session.discordUserId).catch(() => null);
+            }
+            if (!member) continue;
+
+            const isAdmin = guild.ownerId === session.discordUserId
+                || member.permissions.has(PermissionFlagsBits.Administrator)
+                || member.permissions.has(PermissionFlagsBits.ManageGuild);
+
+            if (isAdmin) allowed.push(guildId);
+        } catch {}
+    }
+    return allowed;
+}
+
+function canAccessGuild(allowedGuildIds, guildId) {
+    if (allowedGuildIds === null) return true;
+    return Array.isArray(allowedGuildIds) && allowedGuildIds.includes(guildId);
 }
 
 module.exports = {
     isAuthDisabled,
-    getPanelSecret,
-    createSessionCookie,
-    clearSessionCookie,
-    isAuthenticated,
-    verifySecret
+    isDiscordOAuthConfigured,
+    getBaseUrl,
+    initAuth,
+    getAuth,
+    resetAuthForTests,
+    handleBetterAuthRequest,
+    getRequestSession,
+    getAccessibleGuildIds,
+    canAccessGuild
 };

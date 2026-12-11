@@ -81,35 +81,27 @@ async function handleApiRequest(req, res, urlObj, client) {
     const pathname = urlObj.pathname;
     const method = req.method.toUpperCase();
 
-    // ---- Auth endpoints (public) ----
-    if (pathname === '/api/auth/status' && method === 'GET') {
+    // ---- Auth metadata endpoint (public) ----
+    if (pathname === '/api/auth/me' && method === 'GET') {
+        const session = await auth.getRequestSession(req);
         return sendJson(res, 200, {
-            authenticated: auth.isAuthenticated(req),
-            authRequired: !auth.isAuthDisabled()
+            authenticated: session.authenticated,
+            authRequired: !auth.isAuthDisabled(),
+            discordConfigured: auth.isDiscordOAuthConfigured(),
+            user: session.user,
+            discordUserId: session.discordUserId,
+            isSuperAdmin: session.isSuperAdmin
         });
     }
 
-    if (pathname === '/api/auth/login' && method === 'POST') {
-        try {
-            const body = await readJsonBody(req);
-            if (!auth.verifySecret(body.secret)) {
-                return sendJson(res, 401, { error: 'Invalid access token' });
-            }
-            const cookie = auth.createSessionCookie(auth.getPanelSecret());
-            return sendJson(res, 200, { ok: true }, { 'Set-Cookie': cookie });
-        } catch (err) {
-            return sendJson(res, 400, { error: err.message });
-        }
-    }
-
-    if (pathname === '/api/auth/logout' && method === 'POST') {
-        return sendJson(res, 200, { ok: true }, { 'Set-Cookie': auth.clearSessionCookie() });
-    }
-
     // ---- Auth guard for all remaining /api/* endpoints ----
-    if (!auth.isAuthenticated(req)) {
+    const session = await auth.getRequestSession(req);
+    if (!session.authenticated) {
         return sendJson(res, 401, { error: 'Unauthorized' });
     }
+
+    // Compute per-guild RBAC scope (null = global super-admin)
+    const allowedGuildIds = await auth.getAccessibleGuildIds(client, session);
 
     // ---- Bot Status ----
     if (pathname === '/api/status' && method === 'GET') {
@@ -119,6 +111,7 @@ async function handleApiRequest(req, res, urlObj, client) {
 
         if (client?.guildState) {
             for (const [gid, st] of client.guildState) {
+                if (!auth.canAccessGuild(allowedGuildIds, gid)) continue;
                 activeOffices += st.offices?.size || 0;
                 activeSkeletons += st.skeletons?.size || 0;
                 if (st.voiceRecorder?.isRecording()) {
@@ -140,12 +133,16 @@ async function handleApiRequest(req, res, urlObj, client) {
 
         const transCfg = getTranscriptionConfig();
         const sumCfg = getSummaryConfig();
+        const dbGuildIds = await db.listGuildIds();
+        const visibleGuildCount = allowedGuildIds === null
+            ? (client?.guilds?.cache?.size || dbGuildIds.length)
+            : allowedGuildIds.length;
 
         return sendJson(res, 200, {
             botTag: client?.user?.tag || 'Offline',
             uptimeMs: client?.uptime || 0,
             pingMs: client?.ws?.ping ?? -1,
-            guildCount: client?.guilds?.cache?.size || db.listGuildIds().length,
+            guildCount: visibleGuildCount,
             activeOffices,
             activeSkeletons,
             activeRecordings,
@@ -163,6 +160,7 @@ async function handleApiRequest(req, res, urlObj, client) {
 
         if (client?.guilds?.cache) {
             for (const [id, g] of client.guilds.cache) {
+                if (!auth.canAccessGuild(allowedGuildIds, id)) continue;
                 const st = client.getGuildState(id);
                 guildMap.set(id, {
                     id,
@@ -178,10 +176,12 @@ async function handleApiRequest(req, res, urlObj, client) {
             }
         }
 
-        // Also include guilds present in SQLite
-        for (const id of db.listGuildIds()) {
+        // Also include guilds stored in PostgreSQL that this user can access
+        const dbGuildIds = await db.listGuildIds();
+        for (const id of dbGuildIds) {
+            if (!auth.canAccessGuild(allowedGuildIds, id)) continue;
             if (!guildMap.has(id)) {
-                const cfg = db.loadGuildConfig(id);
+                const cfg = await db.loadGuildConfig(id);
                 guildMap.set(id, {
                     id,
                     name: `Server ${id}`,
@@ -201,18 +201,36 @@ async function handleApiRequest(req, res, urlObj, client) {
 
     // ---- Analytics ----
     if (pathname === '/api/analytics' && method === 'GET') {
-        const guildId = urlObj.searchParams.get('guildId') || null;
+        const requestedGuildId = urlObj.searchParams.get('guildId') || null;
+        if (requestedGuildId && !auth.canAccessGuild(allowedGuildIds, requestedGuildId)) {
+            return sendJson(res, 403, { error: 'Forbidden: you do not manage this server' });
+        }
         const days = Math.min(90, Math.max(7, Number.parseInt(urlObj.searchParams.get('days') || '30', 10) || 30));
-        return sendJson(res, 200, db.getAnalytics({ guildId, days }));
+        const analytics = await db.getAnalytics({
+            guildIds: allowedGuildIds,
+            guildId: requestedGuildId,
+            days
+        });
+        return sendJson(res, 200, analytics);
     }
 
     // ---- Recordings List ----
     if (pathname === '/api/recordings' && method === 'GET') {
-        const guildId = urlObj.searchParams.get('guildId') || null;
+        const requestedGuildId = urlObj.searchParams.get('guildId') || null;
+        if (requestedGuildId && !auth.canAccessGuild(allowedGuildIds, requestedGuildId)) {
+            return sendJson(res, 403, { error: 'Forbidden: you do not manage this server' });
+        }
         const search = urlObj.searchParams.get('search') || '';
         const limit = Math.min(100, Math.max(1, Number.parseInt(urlObj.searchParams.get('limit') || '50', 10) || 50));
         const offset = Math.max(0, Number.parseInt(urlObj.searchParams.get('offset') || '0', 10) || 0);
-        return sendJson(res, 200, db.listRecordings({ guildId, search, limit, offset }));
+        const list = await db.listRecordings({
+            guildIds: allowedGuildIds,
+            guildId: requestedGuildId,
+            search,
+            limit,
+            offset
+        });
+        return sendJson(res, 200, list);
     }
 
     // ---- Single Recording Routes: /api/recordings/:id/... ----
@@ -222,9 +240,14 @@ async function handleApiRequest(req, res, urlObj, client) {
         const sub = recMatch[2] || null;
         const subId = recMatch[3] || null;
 
+        // Fetch recording once to validate existence + per-guild RBAC
+        const rec = await db.getRecordingById(recId);
+        if (!rec) return sendJson(res, 404, { error: 'Recording not found' });
+        if (!auth.canAccessGuild(allowedGuildIds, rec.guild_id)) {
+            return sendJson(res, 403, { error: 'Forbidden: you do not manage this server' });
+        }
+
         if (!sub && method === 'GET') {
-            const rec = db.getRecordingById(recId);
-            if (!rec) return sendJson(res, 404, { error: 'Recording not found' });
             const hasLocalAudio = Boolean(
                 rec.local_mp3_path && fs.existsSync(path.join(getBaseRecordingsDir(), rec.local_mp3_path))
             );
@@ -232,7 +255,7 @@ async function handleApiRequest(req, res, urlObj, client) {
         }
 
         if (!sub && method === 'DELETE') {
-            const result = db.deleteRecording(recId);
+            const result = await db.deleteRecording(recId);
             if (!result) return sendJson(res, 404, { error: 'Recording not found' });
             if (result.localMp3Path) {
                 try {
@@ -244,9 +267,6 @@ async function handleApiRequest(req, res, urlObj, client) {
         }
 
         if (sub === 'audio' && method === 'GET') {
-            const rec = db.getRecordingById(recId);
-            if (!rec) return sendJson(res, 404, { error: 'Recording not found' });
-
             if (rec.local_mp3_path) {
                 const full = path.resolve(getBaseRecordingsDir(), rec.local_mp3_path);
                 if (full.startsWith(getBaseRecordingsDir()) && fs.existsSync(full)) {
@@ -261,8 +281,6 @@ async function handleApiRequest(req, res, urlObj, client) {
         }
 
         if (sub === 'export' && method === 'GET') {
-            const rec = db.getRecordingById(recId);
-            if (!rec) return sendJson(res, 404, { error: 'Recording not found' });
             const fmt = (urlObj.searchParams.get('format') || 'html').toLowerCase();
             const guildName = client?.guilds?.cache?.get(rec.guild_id)?.name || rec.guild_id;
 
@@ -312,11 +330,13 @@ async function handleApiRequest(req, res, urlObj, client) {
                 const timestampSec = Math.max(0, Number(body.timestampSec) || 0);
                 const label = String(body.label || '').trim();
                 if (!label) return sendJson(res, 400, { error: 'Marker label is required' });
-                const created = db.addRecordingMarker(recId, {
+                const authorName = session.user?.name || String(body.markedBy || 'Web Panel');
+                const created = await db.addRecordingMarker(recId, {
                     timestampSec,
                     timestampStr: formatTimestamp(timestampSec),
                     label,
-                    markedBy: String(body.markedBy || 'Web Panel').slice(0, 64)
+                    markedBy: authorName.slice(0, 64),
+                    markedById: session.discordUserId || null
                 });
                 if (!created) return sendJson(res, 404, { error: 'Recording not found' });
                 return sendJson(res, 201, created);
@@ -326,7 +346,7 @@ async function handleApiRequest(req, res, urlObj, client) {
         }
 
         if (sub === 'markers' && subId && method === 'DELETE') {
-            const ok = db.deleteRecordingMarker(recId, Number(subId));
+            const ok = await db.deleteRecordingMarker(recId, Number(subId));
             return sendJson(res, ok ? 200 : 404, ok ? { ok: true } : { error: 'Marker not found' });
         }
     }
@@ -336,6 +356,11 @@ async function handleApiRequest(req, res, urlObj, client) {
     if (guildMatch) {
         const guildId = decodeURIComponent(guildMatch[1]);
         const rest = guildMatch[2];
+
+        if (!auth.canAccessGuild(allowedGuildIds, guildId)) {
+            return sendJson(res, 403, { error: 'Forbidden: you do not manage this server' });
+        }
+
         const guild = client?.guilds?.cache?.get(guildId) || null;
 
         // Channels list for dropdowns
@@ -365,7 +390,7 @@ async function handleApiRequest(req, res, urlObj, client) {
 
         // Guild config GET
         if (rest === 'config' && method === 'GET') {
-            const cfg = db.loadGuildConfig(guildId);
+            const cfg = await db.loadGuildConfig(guildId);
             const blacklist = [];
             const rl = client?.channelManager?.rateLimiter;
             if (rl?.blacklist) {
@@ -383,7 +408,7 @@ async function handleApiRequest(req, res, urlObj, client) {
         if (rest === 'config' && method === 'PUT') {
             try {
                 const body = await readJsonBody(req);
-                const current = db.loadGuildConfig(guildId);
+                const current = await db.loadGuildConfig(guildId);
 
                 if (body.language !== undefined) {
                     if (body.language && !SUPPORTED_LOCALES.includes(body.language)) {
@@ -431,7 +456,7 @@ async function handleApiRequest(req, res, urlObj, client) {
                     };
                 }
 
-                db.saveGuildConfig(guildId, current);
+                await db.saveGuildConfig(guildId, current);
 
                 // Apply live into bot state
                 if (client?.getGuildState) {
@@ -455,12 +480,12 @@ async function handleApiRequest(req, res, urlObj, client) {
                 if (!body.channelId) return sendJson(res, 400, { error: 'channelId is required' });
                 const fmt = body.nameFormat ? String(body.nameFormat).trim().slice(0, 80) : null;
                 if (client?.channelManager) {
-                    client.channelManager.addOfficeTrigger(String(body.channelId), guildId, fmt);
+                    await client.channelManager.addOfficeTrigger(String(body.channelId), guildId, fmt);
                 } else {
-                    const cfg = db.loadGuildConfig(guildId);
+                    const cfg = await db.loadGuildConfig(guildId);
                     cfg.offices.triggers = cfg.offices.triggers.filter(t => t.channelId !== String(body.channelId));
                     cfg.offices.triggers.push({ channelId: String(body.channelId), nameFormat: fmt });
-                    db.saveGuildConfig(guildId, cfg);
+                    await db.saveGuildConfig(guildId, cfg);
                 }
                 return sendJson(res, 201, { ok: true });
             } catch (err) {
@@ -472,11 +497,11 @@ async function handleApiRequest(req, res, urlObj, client) {
         if (delTrigger && method === 'DELETE') {
             const channelId = decodeURIComponent(delTrigger[1]);
             if (client?.channelManager) {
-                client.channelManager.removeOfficeTrigger(channelId, guildId);
+                await client.channelManager.removeOfficeTrigger(channelId, guildId);
             } else {
-                const cfg = db.loadGuildConfig(guildId);
+                const cfg = await db.loadGuildConfig(guildId);
                 cfg.offices.triggers = cfg.offices.triggers.filter(t => t.channelId !== channelId);
-                db.saveGuildConfig(guildId, cfg);
+                await db.saveGuildConfig(guildId, cfg);
             }
             return sendJson(res, 200, { ok: true });
         }
@@ -487,12 +512,12 @@ async function handleApiRequest(req, res, urlObj, client) {
                 const body = await readJsonBody(req);
                 if (!body.templateId) return sendJson(res, 400, { error: 'templateId is required' });
                 if (client?.channelManager) {
-                    client.channelManager.addSkeletonTemplate(String(body.templateId), guildId);
+                    await client.channelManager.addSkeletonTemplate(String(body.templateId), guildId);
                 } else {
-                    const cfg = db.loadGuildConfig(guildId);
+                    const cfg = await db.loadGuildConfig(guildId);
                     if (!cfg.skeletons.some(s => s.templateId === String(body.templateId))) {
                         cfg.skeletons.push({ templateId: String(body.templateId) });
-                        db.saveGuildConfig(guildId, cfg);
+                        await db.saveGuildConfig(guildId, cfg);
                     }
                 }
                 return sendJson(res, 201, { ok: true });
@@ -505,11 +530,11 @@ async function handleApiRequest(req, res, urlObj, client) {
         if (delTemplate && method === 'DELETE') {
             const templateId = decodeURIComponent(delTemplate[1]);
             if (client?.channelManager) {
-                client.channelManager.removeSkeletonTemplate(templateId, guildId);
+                await client.channelManager.removeSkeletonTemplate(templateId, guildId);
             } else {
-                const cfg = db.loadGuildConfig(guildId);
+                const cfg = await db.loadGuildConfig(guildId);
                 cfg.skeletons = cfg.skeletons.filter(s => s.templateId !== templateId);
-                db.saveGuildConfig(guildId, cfg);
+                await db.saveGuildConfig(guildId, cfg);
             }
             return sendJson(res, 200, { ok: true });
         }
@@ -645,7 +670,11 @@ async function handleApiRequest(req, res, urlObj, client) {
                     return sendJson(res, r.ok ? 200 : 400, r);
                 }
                 if (body.action === 'mark') {
-                    const m = recorder.addMarker({ label: body.label || '', displayName: 'Web Panel' });
+                    const m = recorder.addMarker({
+                        label: body.label || '',
+                        userId: session.discordUserId || null,
+                        displayName: session.user?.name || 'Web Panel'
+                    });
                     return sendJson(res, m ? 201 : 400, m || { error: 'No active recording' });
                 }
                 if (body.action === 'stop') {

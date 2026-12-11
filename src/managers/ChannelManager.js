@@ -33,7 +33,7 @@ class ChannelManager {
     }
 
     async initialize() {
-        const guildIds = DataStore.listGuildIds();
+        const guildIds = await DataStore.listGuildIds();
         this.log(`Configured guilds: ${guildIds.length}`);
 
         for (const guildId of guildIds) {
@@ -43,7 +43,7 @@ class ChannelManager {
 
     async initializeGuild(guildId) {
         const ds = this.getDataStore(guildId);
-        const savedData = ds.load();
+        const savedData = await ds.load();
         const state = this.getState(guildId);
 
         this.log(`[${guildId}] Data:`, JSON.stringify(savedData, null, 2));
@@ -736,47 +736,47 @@ class ChannelManager {
 
     // ==================== CONFIGURATION ====================
 
-    addOfficeTrigger(channelId, guildId, nameFormat = null) {
+    async addOfficeTrigger(channelId, guildId, nameFormat = null) {
         const state = this.getState(guildId);
         state.officeTriggers.set(channelId, {
             channelId,
             nameFormat: nameFormat || null
         });
-        this.saveConfig(guildId);
+        await this.saveConfig(guildId);
     }
 
-    removeOfficeTrigger(channelId, guildId) {
+    async removeOfficeTrigger(channelId, guildId) {
         const state = this.getState(guildId);
         state.officeTriggers.delete(channelId);
-        this.saveConfig(guildId);
+        await this.saveConfig(guildId);
     }
 
-    addSkeletonTemplate(templateId, guildId) {
+    async addSkeletonTemplate(templateId, guildId) {
         const state = this.getState(guildId);
         state.templates.set(templateId, {
             templateId,
             activeChannels: new Set()
         });
-        this.saveConfig(guildId);
+        await this.saveConfig(guildId);
     }
 
-    removeSkeletonTemplate(templateId, guildId) {
+    async removeSkeletonTemplate(templateId, guildId) {
         const state = this.getState(guildId);
         state.templates.delete(templateId);
-        this.saveConfig(guildId);
+        await this.saveConfig(guildId);
     }
 
-    setGuildLanguage(language, guildId) {
+    async setGuildLanguage(language, guildId) {
         const state = this.getState(guildId);
         state.language = language;
-        this.saveConfig(guildId);
+        await this.saveConfig(guildId);
     }
 
-    saveConfig(guildId) {
+    async saveConfig(guildId) {
         const state = this.getState(guildId);
         const ds = this.getDataStore(guildId);
-        const current = ds.load();
-        ds.save({
+        const current = await ds.load();
+        await ds.save({
             ...current,
             language: state.language,
             offices: {

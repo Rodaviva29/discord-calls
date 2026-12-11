@@ -133,7 +133,7 @@ async function setupOffice(interaction, client) {
             });
         }
 
-        client.channelManager.removeOfficeTrigger(channel.id, guildId);
+        await client.channelManager.removeOfficeTrigger(channel.id, guildId);
         return interaction.reply({
             embeds: [successEmbed(
                 tg(client, guildId, 'setup.officeRemovedTitle'),
@@ -152,7 +152,7 @@ async function setupOffice(interaction, client) {
 
     await interaction.deferReply({ flags: 'Ephemeral' });
 
-    client.channelManager.addOfficeTrigger(channel.id, guildId, customFormat);
+    await client.channelManager.addOfficeTrigger(channel.id, guildId, customFormat);
     const effectiveFormat = customFormat || config.offices.channelNameFormat;
 
     await interaction.editReply({
@@ -217,7 +217,7 @@ async function setupSkeleton(interaction, client) {
             });
         }
 
-        client.channelManager.removeSkeletonTemplate(channel.id, guildId);
+        await client.channelManager.removeSkeletonTemplate(channel.id, guildId);
 
         return interaction.reply({
             embeds: [successEmbed(
@@ -238,7 +238,7 @@ async function setupSkeleton(interaction, client) {
 
     await interaction.deferReply({ flags: 'Ephemeral' });
 
-    client.channelManager.addSkeletonTemplate(channel.id, guildId);
+    await client.channelManager.addSkeletonTemplate(channel.id, guildId);
 
     try {
         const newName = `${baseName} #1`;
@@ -332,7 +332,7 @@ async function setLanguage(interaction, client) {
     const guildId = interaction.guild.id;
     const code = interaction.options.getString('locale');
 
-    client.channelManager.setGuildLanguage(code, guildId);
+    await client.channelManager.setGuildLanguage(code, guildId);
     const languageName = locales[code]?.localeName || code;
 
     await interaction.reply({
@@ -351,12 +351,12 @@ async function purgeInexistentChannels(interaction, client) {
     const guild = interaction.guild;
     const guildId = guild.id;
     const dataStore = new DataStore(guildId);
-    const savedData = dataStore.load();
+    const savedData = await dataStore.load();
 
     if (Array.isArray(savedData.offices?.triggers)) {
         for (const trigger of savedData.offices.triggers) {
             if (!guild.channels.cache.has(trigger.channelId)) {
-                client.channelManager.removeOfficeTrigger(trigger.channelId, guildId);
+                await client.channelManager.removeOfficeTrigger(trigger.channelId, guildId);
                 removed.push(`- **Office Trigger** (ID: \`${trigger.channelId}\`)`);
             }
         }
@@ -365,7 +365,7 @@ async function purgeInexistentChannels(interaction, client) {
     if (Array.isArray(savedData.skeletons)) {
         for (const skeleton of savedData.skeletons) {
             if (!guild.channels.cache.has(skeleton.templateId)) {
-                client.channelManager.removeSkeletonTemplate(skeleton.templateId, guildId);
+                await client.channelManager.removeSkeletonTemplate(skeleton.templateId, guildId);
                 removed.push(`- **Template** (ID: \`${skeleton.templateId}\`)`);
             }
         }

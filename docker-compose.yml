@@ -1,20 +1,40 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: discord-calls-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-discord_calls}
+      POSTGRES_USER: ${POSTGRES_USER:-discord_calls}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-discord_calls}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-discord_calls} -d ${POSTGRES_DB:-discord_calls}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   discord-calls:
     build:
       context: .
       dockerfile: Dockerfile
     container_name: discord-calls
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
     env_file:
       - .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-discord_calls}:${POSTGRES_PASSWORD:-discord_calls}@postgres:5432/${POSTGRES_DB:-discord_calls}}
     ports:
       - "${WEB_PANEL_PORT:-3000}:3000"
     volumes:
       - recordings:/app/recordings
-      - db_data:/app/data
       - guilds:/app/src/config/guilds
 
 volumes:
+  pg_data:
   recordings:
-  db_data:
   guilds:

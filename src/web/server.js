@@ -2,7 +2,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { handleApiRequest } = require('./api');
-const { getPanelSecret, isAuthDisabled } = require('./auth');
+const auth = require('./auth');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
@@ -37,6 +37,12 @@ function createWebServer(client) {
         try {
             const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
 
+            // Delegate Better Auth routes (/api/auth/sign-in/*, /api/auth/callback/*, /api/auth/sign-out, etc.)
+            // Keep /api/auth/me on our API handler so it returns Discord RBAC + panel status metadata.
+            if (urlObj.pathname.startsWith('/api/auth/') && urlObj.pathname !== '/api/auth/me') {
+                return await auth.handleBetterAuthRequest(req, res);
+            }
+
             if (urlObj.pathname.startsWith('/api/')) {
                 return await handleApiRequest(req, res, urlObj, client);
             }
@@ -63,17 +69,24 @@ function createWebServer(client) {
     });
 }
 
-function startWebServer(client, options = {}) {
-    const port = Number.parseInt(options.port ?? process.env.WEB_PANEL_PORT ?? '3000', 10) || 3000;
+async function startWebServer(client, options = {}) {
+    const rawPort = options.port !== undefined ? options.port : (process.env.WEB_PANEL_PORT ?? '3000');
+    const parsedPort = Number.parseInt(String(rawPort), 10);
+    const port = Number.isNaN(parsedPort) ? 3000 : parsedPort;
     const host = options.host ?? process.env.WEB_PANEL_HOST ?? '0.0.0.0';
 
-    if (!isAuthDisabled()) {
-        getPanelSecret();
+    if (!options.skipAuthInit) {
+        await auth.initAuth({ skipMigrations: Boolean(options.skipAuthMigrations) });
     }
 
     const server = createWebServer(client);
-    server.listen(port, host, () => {
-        console.log(`[WebPanel] Listening on http://${host}:${port}`);
+    await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, host, () => {
+            server.removeListener('error', reject);
+            console.log(`[WebPanel] Listening on http://${host}:${port}`);
+            resolve();
+        });
     });
 
     server.on('error', (err) => {

@@ -42,14 +42,17 @@
 - **Configurable Recording Storage (`/record storage`, `RECORDINGS_DIR`, & S3/R2/MinIO)** — Choose per server between `catbox` upload, **S3-compatible object storage** (`s3` / `s3-local` — AWS S3, Cloudflare R2, MinIO, Backblaze B2, DigitalOcean Spaces with zero extra dependencies, custom CDN URLs, or automatic SigV4 presigned links for private buckets), `discord` native attachments (`<= 8 MB`), `local` disk storage, or `both` (upload + permanent local archive). Uploads MP3, `call-report.html`, and `meeting-notes.md` together cleanly.
 - **Graceful Shutdown** — Handles `SIGINT`/`SIGTERM` cleanly to finalize active recordings before container restarts.
 
-### Built-in SQLite Database & Web Control Panel (`feat/web-panel-db`)
-- **Zero-Dependency SQLite Storage (`node:sqlite`)** — Automatically stores per-guild configurations, call recordings, speaker analytics, bookmarked timestamps, transcripts, and voice telemetry (auto-migrating legacy `src/config/guilds/*.json` files on startup).
+### PostgreSQL Database & Web Control Panel with Better Auth (`feat/web-panel-db`)
+- **PostgreSQL Persistence (`pg`)** — Stores per-guild configurations, call recordings, speaker analytics, bookmarked timestamps, transcripts, voice telemetry, and auth sessions in PostgreSQL (auto-initializing tables and migrating any legacy `src/config/guilds/*.json` files on startup). Includes a ready-to-run `postgres:16-alpine` service in `docker-compose.yml`.
+- **Better Auth via Discord OAuth2** — Sign in with your Discord account (`Continue with Discord`), powered by [Better Auth](https://www.better-auth.com/) backed by PostgreSQL:
+  - Add `${BETTER_AUTH_URL}/api/auth/callback/discord` as a **Redirect URI** in your Discord Developer Portal → **OAuth2**.
+  - **Per-Server RBAC** — Signed-in users automatically see and manage only the servers where they hold **Administrator** or **Manage Server** permissions (or all servers if listed in `WEB_PANEL_ADMIN_IDS`).
 - **Web Control Panel (`http://localhost:3000`)** — Monochrome dashboard offering a full interactive alternative to standalone `.html` reports:
   - **Analytics & Graphs** — 14d/30d call & dynamic channel activity charts, sentiment trend across calls, and a cross-call Top Speakers leaderboard.
   - **Recordings Explorer & Call Intelligence View** — Full-text search across titles/topics/transcripts, HTTP Range MP3 streaming, drag-scrubbing Speaker Timeline, live bookmark editing, and one-click HTML/Markdown export.
   - **Live Voice Manager** — Start/pause/resume/mark/stop recordings and manage active Personal Offices (lock, hide, rename, limit, delete) directly from the browser.
   - **Live Server Settings** — Edit language, multiple office triggers, skeleton templates, storage mode, rate limits, cooldowns, and active blacklist without restarting the bot.
-  - **Direct Discord Links** — Set `WEB_PANEL_URL` so Discord posts link straight to each call in the Web Panel (and optionally set `ATTACH_HTML_REPORT=false`).
+  - **Direct Discord Links** — Set `BETTER_AUTH_URL` (or `WEB_PANEL_URL`) so Discord posts link straight to each call in the Web Panel (and optionally set `ATTACH_HTML_REPORT=false`).
 
 ### Multi-Language & Scalable by Design
 - **Built-in i18n (`en`, `pt`, `es`)** — Configure the bot's language per server using `/voice-setup language`, with automatic AI summary language matching.
@@ -93,7 +96,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-Recordings and per-guild configs are persisted in Docker volumes (`recordings` and `guilds`).
+Recordings, PostgreSQL data, and legacy guild configs are persisted in Docker volumes (`pg_data`, `recordings`, and `guilds`).
 
 ---
 
@@ -183,6 +186,13 @@ GEMINI_API_KEY=AIza...
 | `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | No | — | Credentials for S3-compatible storage (AWS S3, Cloudflare R2, MinIO, Backblaze B2, Spaces) |
 | `S3_ENDPOINT`, `S3_REGION`, `S3_PUBLIC_URL` | No | `auto` | Custom S3 endpoint, region, and optional public CDN URL (defaults to SigV4 presigned URLs) |
 | `STAFF_CATEGORY_ID` | No | — | Category ID hidden from non-admins in `/voice-stats` |
+| `DATABASE_URL` | Yes | — | PostgreSQL connection string (auto-configured when using `docker-compose.yml`) |
+| `BETTER_AUTH_URL` | Yes (Web) | `http://localhost:3000` | Public base URL of the Web Panel (`${BETTER_AUTH_URL}/api/auth/callback/discord` in Discord OAuth2) |
+| `BETTER_AUTH_SECRET` | Yes (Web) | Auto | 32+ char random secret for Better Auth session signing |
+| `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | Yes (Web) | — | Discord OAuth2 credentials from Discord Developer Portal |
+| `WEB_PANEL_ADMIN_IDS` | No | — | Optional comma-separated Discord User IDs granted Super Admin access across all servers |
+| `WEB_PANEL_PORT` | No | `3000` | Port for the built-in Web Control Panel |
+| `ATTACH_HTML_REPORT` | No | `true` | Set to `false` to disable standalone `.html` attachments in Discord when using the Web Panel |
 
 See [`.env.example`](./.env.example) for the complete list of provider keys and custom endpoint variables.
 

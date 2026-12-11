@@ -200,37 +200,304 @@ for (const f of cmdFiles) {
 }
 console.log(`All command & context-menu modules loaded cleanly (${cmdKeys.size} total).`);
 
-// 8. Verify SQLite database + Web Panel REST API integration
+// 8. Verify PostgreSQL DB layer + Better Auth (Discord OAuth2) + Web Panel REST API
+function createMockPgPool() {
+    const state = {
+        guilds: new Map(),
+        office_triggers: new Map(), // guild_id -> Map(channel_id -> row)
+        skeleton_templates: new Map(), // guild_id -> Set(template_id)
+        pending_uploads: new Map(), // retry_id -> { guild_id, payload_json }
+        recordings: new Map(), // id -> row
+        recording_participants: [],
+        recording_markers: [],
+        voice_events: [],
+        nextMarkerId: 1
+    };
+
+    async function query(sql, params = []) {
+        const s = sql.replace(/\s+/g, ' ').trim();
+        if (s === 'BEGIN' || s === 'COMMIT' || s === 'ROLLBACK') {
+            return { rows: [], rowCount: 0 };
+        }
+        if (s.startsWith('CREATE TABLE') || s.startsWith('CREATE INDEX')) {
+            return { rows: [], rowCount: 0 };
+        }
+        if (s.startsWith('INSERT INTO guilds')) {
+            const guildId = params[0];
+            if (!state.guilds.has(guildId)) {
+                state.guilds.set(guildId, {
+                    guild_id: guildId,
+                    name: null,
+                    icon_url: null,
+                    language: null,
+                    recording_voice_channel_id: null,
+                    recording_log_channel_id: null,
+                    recording_thread_id: null,
+                    storage_mode: 'catbox',
+                    storage_folder: null,
+                    office_name_format: null,
+                    office_user_limit: null,
+                    office_delete_delay_ms: null,
+                    skeleton_min_available: null,
+                    skeleton_max_per_template: null,
+                    skeleton_delete_delay_ms: null,
+                    rate_max_per_min: null,
+                    rate_user_cooldown_ms: null,
+                    rate_global_cooldown_ms: null,
+                    antiabuse_blacklist_ms: null,
+                    updated_at: Date.now()
+                });
+            }
+            return { rows: [], rowCount: 1 };
+        }
+        if (s.startsWith('UPDATE guilds SET')) {
+            const guildId = params[17];
+            const g = state.guilds.get(guildId) || { guild_id: guildId };
+            g.language = params[0];
+            g.recording_voice_channel_id = params[1];
+            g.recording_log_channel_id = params[2];
+            g.recording_thread_id = params[3];
+            g.storage_mode = params[4];
+            g.storage_folder = params[5];
+            if (params[6] != null) g.office_name_format = params[6];
+            if (params[7] != null) g.office_user_limit = params[7];
+            if (params[8] != null) g.office_delete_delay_ms = params[8];
+            if (params[9] != null) g.skeleton_min_available = params[9];
+            if (params[10] != null) g.skeleton_max_per_template = params[10];
+            if (params[11] != null) g.skeleton_delete_delay_ms = params[11];
+            if (params[12] != null) g.rate_max_per_min = params[12];
+            if (params[13] != null) g.rate_user_cooldown_ms = params[13];
+            if (params[14] != null) g.rate_global_cooldown_ms = params[14];
+            if (params[15] != null) g.antiabuse_blacklist_ms = params[15];
+            g.updated_at = params[16];
+            state.guilds.set(guildId, g);
+            return { rows: [], rowCount: 1 };
+        }
+        if (s === 'SELECT * FROM guilds WHERE guild_id = $1') {
+            const g = state.guilds.get(params[0]);
+            return { rows: g ? [g] : [], rowCount: g ? 1 : 0 };
+        }
+        if (s === 'SELECT guild_id FROM guilds ORDER BY guild_id ASC') {
+            const rows = [...state.guilds.keys()].sort().map(guild_id => ({ guild_id }));
+            return { rows, rowCount: rows.length };
+        }
+        if (s.startsWith('DELETE FROM office_triggers')) {
+            state.office_triggers.delete(params[0]);
+            return { rows: [], rowCount: 0 };
+        }
+        if (s.startsWith('INSERT INTO office_triggers')) {
+            const [guildId, channelId, nameFormat] = params;
+            if (!state.office_triggers.has(guildId)) state.office_triggers.set(guildId, new Map());
+            state.office_triggers.get(guildId).set(channelId, { channel_id: channelId, name_format: nameFormat });
+            return { rows: [], rowCount: 1 };
+        }
+        if (s.startsWith('SELECT channel_id, name_format FROM office_triggers')) {
+            const m = state.office_triggers.get(params[0]);
+            const rows = m ? [...m.values()] : [];
+            return { rows, rowCount: rows.length };
+        }
+        if (s.startsWith('DELETE FROM skeleton_templates')) {
+            state.skeleton_templates.delete(params[0]);
+            return { rows: [], rowCount: 0 };
+        }
+        if (s.startsWith('INSERT INTO skeleton_templates')) {
+            const [guildId, templateId] = params;
+            if (!state.skeleton_templates.has(guildId)) state.skeleton_templates.set(guildId, new Set());
+            state.skeleton_templates.get(guildId).add(templateId);
+            return { rows: [], rowCount: 1 };
+        }
+        if (s.startsWith('SELECT template_id FROM skeleton_templates')) {
+            const set = state.skeleton_templates.get(params[0]);
+            const rows = set ? [...set].map(template_id => ({ template_id })) : [];
+            return { rows, rowCount: rows.length };
+        }
+        if (s.startsWith('DELETE FROM pending_uploads')) {
+            for (const [k, v] of state.pending_uploads) {
+                if (v.guild_id === params[0]) state.pending_uploads.delete(k);
+            }
+            return { rows: [], rowCount: 0 };
+        }
+        if (s.startsWith('INSERT INTO pending_uploads')) {
+            state.pending_uploads.set(params[0], { retry_id: params[0], guild_id: params[1], payload_json: JSON.parse(params[2]) });
+            return { rows: [], rowCount: 1 };
+        }
+        if (s.startsWith('SELECT retry_id, payload_json FROM pending_uploads')) {
+            const rows = [...state.pending_uploads.values()].filter(v => v.guild_id === params[0]);
+            return { rows, rowCount: rows.length };
+        }
+        if (s.startsWith('INSERT INTO recordings')) {
+            const row = {
+                id: params[0], guild_id: params[1], channel_id: params[2], channel_name: params[3],
+                title: params[4], overview: params[5], mode: params[6], recorded_at: params[7],
+                duration_sec: params[8], duration_str: params[9], size_bytes: params[10], pause_count: params[11],
+                storage_mode: params[12], audio_url: params[13], local_mp3_path: params[14], ai_provider: params[15],
+                overall_tone: params[16], sentiment_score: params[17], sentiment_positive: params[18],
+                sentiment_neutral: params[19], sentiment_concerned: params[20], participant_count: params[21],
+                word_count: params[22], analysis_json: JSON.parse(params[23]), segments_json: JSON.parse(params[24]),
+                transcript_text: params[25], created_at: params[26]
+            };
+            state.recordings.set(row.id, row);
+            return { rows: [], rowCount: 1 };
+        }
+        if (s.startsWith('DELETE FROM recording_participants')) {
+            state.recording_participants = state.recording_participants.filter(p => p.recording_id !== params[0]);
+            return { rows: [], rowCount: 0 };
+        }
+        if (s.startsWith('INSERT INTO recording_participants')) {
+            state.recording_participants.push({
+                recording_id: params[0], user_id: params[1], display_name: params[2], talk_sec: params[3],
+                share_pct: params[4], turns: params[5], words: params[6], wpm: params[7],
+                role: params[8], tone: params[9], summary: params[10]
+            });
+            return { rows: [], rowCount: 1 };
+        }
+        if (s.startsWith('DELETE FROM recording_markers WHERE recording_id = $1')) {
+            state.recording_markers = state.recording_markers.filter(m => m.recording_id !== params[0]);
+            return { rows: [], rowCount: 0 };
+        }
+        if (s.startsWith('INSERT INTO recording_markers')) {
+            const m = {
+                id: state.nextMarkerId++, recording_id: params[0], timestamp_sec: params[1],
+                timestamp_str: params[2], label: params[3], marked_by: params[4],
+                marked_by_id: params[5], created_at: params[6]
+            };
+            state.recording_markers.push(m);
+            return { rows: [m], rowCount: 1 };
+        }
+        if (s.startsWith('SELECT * FROM recordings WHERE id = $1')) {
+            const rec = state.recordings.get(params[0]);
+            return { rows: rec ? [rec] : [], rowCount: rec ? 1 : 0 };
+        }
+        if (s.startsWith('SELECT id FROM recordings WHERE id = $1')) {
+            const rec = state.recordings.get(params[0]);
+            return { rows: rec ? [{ id: rec.id }] : [], rowCount: rec ? 1 : 0 };
+        }
+        if (s.startsWith('SELECT * FROM recording_participants')) {
+            const rows = state.recording_participants.filter(p => p.recording_id === params[0]);
+            return { rows, rowCount: rows.length };
+        }
+        if (s.startsWith('SELECT * FROM recording_markers')) {
+            const rows = state.recording_markers.filter(m => m.recording_id === params[0]);
+            return { rows, rowCount: rows.length };
+        }
+        if (s.startsWith('SELECT r.id, r.guild_id')) {
+            const rows = [...state.recordings.values()].filter(r => !params[0] || typeof params[0] !== 'string' || r.guild_id === params[0]);
+            return { rows, rowCount: rows.length };
+        }
+        if (s.startsWith('SELECT COUNT(*)::INTEGER AS cnt FROM recordings')) {
+            const rows = [...state.recordings.values()].filter(r => !params[0] || typeof params[0] !== 'string' || r.guild_id === params[0]);
+            return { rows: [{ cnt: rows.length }], rowCount: 1 };
+        }
+        if (s.startsWith('INSERT INTO voice_events')) {
+            state.voice_events.push({ guild_id: params[0], event_type: params[1], user_id: params[2], channel_id: params[3], created_at: params[5] });
+            return { rows: [], rowCount: 1 };
+        }
+        if (s.includes('total_recordings')) {
+            const recs = [...state.recordings.values()];
+            return {
+                rows: [{
+                    total_recordings: recs.length,
+                    total_duration_sec: recs.reduce((a, r) => a + r.duration_sec, 0),
+                    total_words: recs.reduce((a, r) => a + r.word_count, 0),
+                    avg_sentiment: recs.length ? recs.reduce((a, r) => a + r.sentiment_score, 0) / recs.length : 0,
+                    total_size_bytes: recs.reduce((a, r) => a + r.size_bytes, 0)
+                }],
+                rowCount: 1
+            };
+        }
+        if (s.startsWith('SELECT id, title, recorded_at')) {
+            return { rows: [...state.recordings.values()], rowCount: state.recordings.size };
+        }
+        if (s.startsWith('SELECT event_type, created_at')) {
+            return { rows: state.voice_events, rowCount: state.voice_events.length };
+        }
+        if (s.includes('FROM recording_participants p')) {
+            const rows = state.recording_participants.map(p => ({
+                display_name: p.display_name, calls: 1, total_talk_sec: p.talk_sec, total_words: p.words, avg_wpm: p.wpm
+            }));
+            return { rows, rowCount: rows.length };
+        }
+        if (s.startsWith('SELECT "accountId" FROM "account"')) {
+            return { rows: [], rowCount: 0 };
+        }
+        if (s.includes('current_schemas')) {
+            return { rows: [{ schemas: ['public'] }], rowCount: 1 };
+        }
+        if (s.includes('pg_catalog.pg_attribute')) {
+            const schemaCols = {
+                user: ['id', 'name', 'email', 'emailVerified', 'image', 'createdAt', 'updatedAt'],
+                session: ['id', 'expiresAt', 'token', 'createdAt', 'updatedAt', 'ipAddress', 'userAgent', 'userId'],
+                account: ['id', 'accountId', 'providerId', 'userId', 'accessToken', 'refreshToken', 'idToken', 'accessTokenExpiresAt', 'refreshTokenExpiresAt', 'scope', 'password', 'createdAt', 'updatedAt'],
+                verification: ['id', 'identifier', 'value', 'expiresAt', 'createdAt', 'updatedAt']
+            };
+            const rows = [];
+            for (const [table, cols] of Object.entries(schemaCols)) {
+                for (const column of cols) {
+                    rows.push({
+                        schema: 'public',
+                        table,
+                        isView: false,
+                        isForeign: false,
+                        column,
+                        dataType: 'text',
+                        isNullable: true,
+                        hasDefaultValue: false,
+                        isAutoIncrementing: false
+                    });
+                }
+            }
+            return { rows, rowCount: rows.length };
+        }
+        // Better Auth internal verification inserts during OAuth state creation
+        if (s.toLowerCase().includes('verification')) {
+            return { rows: [{ id: 'ver_1', identifier: params[0], value: params[1], expiresAt: new Date(Date.now() + 600000) }], rowCount: 1 };
+        }
+        return { rows: [], rowCount: 0 };
+    }
+
+    return {
+        query,
+        async connect() {
+            return { query, release() {} };
+        },
+        async end() {}
+    };
+}
+
 async function runDbAndWebTests() {
-    process.env.DATABASE_PATH = ':memory:';
-    process.env.WEB_PANEL_SECRET = 'ci-test-secret-token';
+    process.env.WEB_PANEL_API_KEY = 'ci-test-api-key';
     process.env.WEB_PANEL_AUTH = '';
+    process.env.BETTER_AUTH_SECRET = 'ci-test-better-auth-secret-32-chars-minimum!';
+    process.env.BETTER_AUTH_URL = 'http://127.0.0.1:3000';
+    process.env.DISCORD_CLIENT_ID = '123456789012345678';
+    process.env.DISCORD_CLIENT_SECRET = 'discord-client-secret-for-ci';
+    process.env.WEB_PANEL_ADMIN_IDS = '999999999999999999';
 
     const db = require('../src/db/database');
-    db.resetDbForTests();
-    db.getDb();
+    const auth = require('../src/web/auth');
+    db.setPoolForTests(createMockPgPool());
 
-    // Test guild config save/load (including legacy triggerChannelId migration)
-    db.saveGuildConfig('guild_1', {
+    // Test async PostgreSQL guild config save/load (including legacy triggerChannelId migration)
+    await db.saveGuildConfig('guild_1', {
         language: 'pt',
         offices: { triggerChannelId: 'ch_trigger_1' },
         skeletons: [{ templateId: 'ch_skel_1' }],
         recordingStorage: { mode: 'local', folder: 'team-calls' },
         settings: { officeUserLimit: 8, rateMaxPerMin: 15 }
     });
-    const loadedCfg = db.loadGuildConfig('guild_1');
+    const loadedCfg = await db.loadGuildConfig('guild_1');
     assert.strictEqual(loadedCfg.language, 'pt');
     assert.strictEqual(loadedCfg.offices.triggers[0].channelId, 'ch_trigger_1');
     assert.strictEqual(loadedCfg.settings.officeUserLimit, 8);
 
-    // Test recording + speaker metrics + markers + telemetry + analytics
-    db.saveRecording({
+    // Test async PostgreSQL recording + speaker metrics + markers + telemetry + analytics
+    await db.saveRecording({
         id: 'rec_ci_1',
         guildId: 'guild_1',
         channelId: 'vc_1',
         channelName: 'Staff Sync',
         title: 'CI Launch Sync',
-        overview: 'Verified database and web panel.',
+        overview: 'Verified PostgreSQL database and Better Auth web panel.',
         durationSec: 120,
         durationStr: '0h 02m 00s',
         sizeBytes: 102400,
@@ -251,47 +518,88 @@ async function runDbAndWebTests() {
     });
     db.logVoiceEvent('guild_1', 'office_created', { userId: 'u1', channelId: 'c1' });
 
-    const analytics = db.getAnalytics({ guildId: 'guild_1', days: 14 });
+    const analytics = await db.getAnalytics({ guildId: 'guild_1', days: 14 });
     assert.strictEqual(analytics.summary.totalRecordings, 1);
     assert.strictEqual(analytics.summary.officesCreated, 1);
     assert.strictEqual(analytics.topSpeakers.length, 2);
 
-    // Boot Web Panel HTTP server on ephemeral port and test auth + REST endpoints
-    const { createWebServer } = require('../src/web/server');
-    const server = createWebServer(null);
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    // Test Better Auth RBAC guild filtering
+    const { PermissionFlagsBits } = require('discord.js');
+    const mockGuildCache = new Map([
+        ['guild_1', {
+            id: 'guild_1',
+            ownerId: 'owner_1',
+            members: {
+                cache: new Map([
+                    ['admin_user', { permissions: { has: (p) => p === PermissionFlagsBits.Administrator } }],
+                    ['regular_user', { permissions: { has: () => false } }]
+                ]),
+                fetch: async () => null
+            }
+        }]
+    ]);
+    const mockClientForRbac = { guilds: { cache: mockGuildCache } };
+    assert.deepStrictEqual(
+        await auth.getAccessibleGuildIds(mockClientForRbac, { authenticated: true, discordUserId: 'admin_user', isSuperAdmin: false }),
+        ['guild_1']
+    );
+    assert.deepStrictEqual(
+        await auth.getAccessibleGuildIds(mockClientForRbac, { authenticated: true, discordUserId: 'regular_user', isSuperAdmin: false }),
+        []
+    );
+    assert.strictEqual(
+        await auth.getAccessibleGuildIds(mockClientForRbac, { authenticated: true, discordUserId: '999999999999999999', isSuperAdmin: true }),
+        null
+    );
+
+    // Boot Web Panel HTTP server with Better Auth initialized
+    const { startWebServer } = require('../src/web/server');
+    const server = await startWebServer(null, { port: 0, host: '127.0.0.1', skipAuthMigrations: true });
     const { port } = server.address();
     const base = `http://127.0.0.1:${port}`;
+    process.env.BETTER_AUTH_URL = base;
+    await auth.initAuth({ skipMigrations: true, forceReinit: true });
 
     try {
-        // Static SPA serves 200
+        // Static SPA serves 200 and includes Better Auth Discord button
         const homeRes = await fetch(`${base}/`);
         assert.strictEqual(homeRes.status, 200);
-        assert((await homeRes.text()).includes('Discord Calls'));
+        const homeHtml = await homeRes.text();
+        assert(homeHtml.includes('Continue with Discord'));
+
+        // Public /api/auth/me reports unauthenticated + discordConfigured
+        const meUnauth = await fetch(`${base}/api/auth/me`).then(r => r.json());
+        assert.strictEqual(meUnauth.authenticated, false);
+        assert.strictEqual(meUnauth.discordConfigured, true);
+
+        // Better Auth Discord OAuth2 sign-in endpoint generates real Discord authorization URL
+        const socialRes = await fetch(`${base}/api/auth/sign-in/social`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Origin: base },
+            body: JSON.stringify({ provider: 'discord', callbackURL: `${base}/` })
+        });
+        assert.strictEqual(socialRes.status, 200);
+        const socialJson = await socialRes.json();
+        assert(socialJson.url && socialJson.url.startsWith('https://discord.com/api/oauth2/authorize'), `Unexpected OAuth URL: ${socialJson.url}`);
 
         // Protected endpoint rejects without auth
         const unauthRes = await fetch(`${base}/api/recordings`);
         assert.strictEqual(unauthRes.status, 401);
 
-        // Login returns session cookie
-        const loginRes = await fetch(`${base}/api/auth/login`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ secret: 'ci-test-secret-token' })
-        });
-        assert.strictEqual(loginRes.status, 200);
-        const setCookie = loginRes.headers.get('set-cookie');
-        assert(setCookie && setCookie.includes('dc_session='));
-        const cookieHeader = setCookie.split(';')[0];
+        // Authenticated requests via Bearer API key work cleanly
+        const authHeaders = { Authorization: 'Bearer ci-test-api-key' };
 
-        // Authenticated endpoints work
-        const recsRes = await fetch(`${base}/api/recordings?guildId=guild_1`, { headers: { Cookie: cookieHeader } });
+        const meAuth = await fetch(`${base}/api/auth/me`, { headers: authHeaders }).then(r => r.json());
+        assert.strictEqual(meAuth.authenticated, true);
+        assert.strictEqual(meAuth.isSuperAdmin, true);
+
+        const recsRes = await fetch(`${base}/api/recordings?guildId=guild_1`, { headers: authHeaders });
         assert.strictEqual(recsRes.status, 200);
         const recsJson = await recsRes.json();
         assert.strictEqual(recsJson.total, 1);
         assert.strictEqual(recsJson.items[0].id, 'rec_ci_1');
 
-        const detailRes = await fetch(`${base}/api/recordings/rec_ci_1`, { headers: { Cookie: cookieHeader } });
+        const detailRes = await fetch(`${base}/api/recordings/rec_ci_1`, { headers: authHeaders });
         assert.strictEqual(detailRes.status, 200);
         const detailJson = await detailRes.json();
         assert.strictEqual(detailJson.markers.length, 1);
@@ -299,31 +607,32 @@ async function runDbAndWebTests() {
         // Add marker via Web API
         const addMRes = await fetch(`${base}/api/recordings/rec_ci_1/markers`, {
             method: 'POST',
-            headers: { Cookie: cookieHeader, 'Content-Type': 'application/json' },
+            headers: { ...authHeaders, 'Content-Type': 'application/json' },
             body: JSON.stringify({ timestampSec: 95, label: 'Web Panel bookmark' })
         });
         assert.strictEqual(addMRes.status, 201);
 
         // Export HTML via Web API
-        const exportRes = await fetch(`${base}/api/recordings/rec_ci_1/export?format=html`, { headers: { Cookie: cookieHeader } });
+        const exportRes = await fetch(`${base}/api/recordings/rec_ci_1/export?format=html`, { headers: authHeaders });
         assert.strictEqual(exportRes.status, 200);
         assert((await exportRes.text()).includes('Web Panel bookmark'));
 
         // Update guild config via Web API
         const putCfgRes = await fetch(`${base}/api/guilds/guild_1/config`, {
             method: 'PUT',
-            headers: { Cookie: cookieHeader, 'Content-Type': 'application/json' },
+            headers: { ...authHeaders, 'Content-Type': 'application/json' },
             body: JSON.stringify({ language: 'es', settings: { skeletonMaxPerTemplate: 12 } })
         });
         assert.strictEqual(putCfgRes.status, 200);
-        assert.strictEqual(db.loadGuildConfig('guild_1').language, 'es');
-        assert.strictEqual(db.loadGuildConfig('guild_1').settings.skeletonMaxPerTemplate, 12);
+        assert.strictEqual((await db.loadGuildConfig('guild_1')).language, 'es');
+        assert.strictEqual((await db.loadGuildConfig('guild_1')).settings.skeletonMaxPerTemplate, 12);
     } finally {
         await new Promise(resolve => server.close(resolve));
-        db.resetDbForTests();
+        auth.resetAuthForTests();
+        await db.closePool();
     }
 
-    console.log('SQLite DB & Web Panel API integration checks passed.');
+    console.log('PostgreSQL, Better Auth (Discord OAuth2), RBAC & Web Panel API checks passed.');
     console.log('\nALL CHECKS PASSED!');
 }
 

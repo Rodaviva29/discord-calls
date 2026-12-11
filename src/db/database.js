@@ -1,54 +1,58 @@
-const { DatabaseSync } = require('node:sqlite');
+const { Pool } = require('pg');
 const fs = require('fs');
 const path = require('path');
 const config = require('../config/bot');
 
-const DEFAULT_DB_PATH = path.join(__dirname, '..', '..', 'data', 'discord-calls.db');
 const LEGACY_GUILDS_DIR = path.join(__dirname, '..', 'config', 'guilds');
 
-let dbInstance = null;
+let poolInstance = null;
+let schemaInitialized = false;
 
-function resolveDbPath() {
-    const custom = process.env.DATABASE_PATH?.trim();
-    if (custom === ':memory:') return ':memory:';
-    const target = custom ? path.resolve(custom) : DEFAULT_DB_PATH;
-    const dir = path.dirname(target);
-    if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
+function getPool() {
+    if (poolInstance) return poolInstance;
+
+    const connectionString = process.env.DATABASE_URL?.trim();
+    if (!connectionString) {
+        throw new Error('DATABASE_URL is not set. Configure a PostgreSQL connection string in .env.');
     }
-    return target;
+
+    const useSsl = (process.env.DATABASE_SSL || '').toLowerCase() === 'true'
+        || connectionString.includes('sslmode=require');
+
+    poolInstance = new Pool({
+        connectionString,
+        ...(useSsl ? { ssl: { rejectUnauthorized: false } } : {}),
+        max: Number.parseInt(process.env.PG_POOL_MAX || '10', 10) || 10
+    });
+
+    poolInstance.on('error', (err) => {
+        console.error('[DB] Unexpected PostgreSQL pool error:', err.message);
+    });
+
+    return poolInstance;
 }
 
-function getDb() {
-    if (dbInstance) return dbInstance;
-
-    const dbPath = resolveDbPath();
-    const db = new DatabaseSync(dbPath);
-    if (dbPath !== ':memory:') {
-        db.exec('PRAGMA journal_mode = WAL;');
-    }
-    db.exec('PRAGMA foreign_keys = ON;');
-
-    initSchema(db);
-    dbInstance = db;
-
-    // One-time import of legacy per-guild JSON configs if present
-    if (dbPath !== ':memory:') {
-        migrateLegacyJsonFiles(db);
-    }
-
-    return db;
+function setPoolForTests(customPool) {
+    poolInstance = customPool;
+    schemaInitialized = true;
 }
 
-function resetDbForTests() {
-    if (dbInstance) {
-        try { dbInstance.close(); } catch {}
-        dbInstance = null;
+async function closePool() {
+    if (poolInstance) {
+        const p = poolInstance;
+        poolInstance = null;
+        schemaInitialized = false;
+        if (typeof p.end === 'function') {
+            await p.end().catch(() => {});
+        }
     }
 }
 
-function initSchema(db) {
-    db.exec(`
+async function initDatabase() {
+    const pool = getPool();
+    if (schemaInitialized) return pool;
+
+    await pool.query(`
         CREATE TABLE IF NOT EXISTS guilds (
             guild_id TEXT PRIMARY KEY,
             name TEXT,
@@ -69,46 +73,43 @@ function initSchema(db) {
             rate_user_cooldown_ms INTEGER,
             rate_global_cooldown_ms INTEGER,
             antiabuse_blacklist_ms INTEGER,
-            updated_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000)
+            updated_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
         );
 
         CREATE TABLE IF NOT EXISTS office_triggers (
-            guild_id TEXT NOT NULL,
+            guild_id TEXT NOT NULL REFERENCES guilds(guild_id) ON DELETE CASCADE,
             channel_id TEXT NOT NULL,
             name_format TEXT,
-            created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
-            PRIMARY KEY (guild_id, channel_id),
-            FOREIGN KEY (guild_id) REFERENCES guilds(guild_id) ON DELETE CASCADE
+            created_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT,
+            PRIMARY KEY (guild_id, channel_id)
         );
 
         CREATE TABLE IF NOT EXISTS skeleton_templates (
-            guild_id TEXT NOT NULL,
+            guild_id TEXT NOT NULL REFERENCES guilds(guild_id) ON DELETE CASCADE,
             template_id TEXT NOT NULL,
-            created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
-            PRIMARY KEY (guild_id, template_id),
-            FOREIGN KEY (guild_id) REFERENCES guilds(guild_id) ON DELETE CASCADE
+            created_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT,
+            PRIMARY KEY (guild_id, template_id)
         );
 
         CREATE TABLE IF NOT EXISTS pending_uploads (
             retry_id TEXT PRIMARY KEY,
-            guild_id TEXT NOT NULL,
-            payload_json TEXT NOT NULL,
-            created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
-            FOREIGN KEY (guild_id) REFERENCES guilds(guild_id) ON DELETE CASCADE
+            guild_id TEXT NOT NULL REFERENCES guilds(guild_id) ON DELETE CASCADE,
+            payload_json JSONB NOT NULL,
+            created_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
         );
 
         CREATE TABLE IF NOT EXISTS recordings (
             id TEXT PRIMARY KEY,
-            guild_id TEXT NOT NULL,
+            guild_id TEXT NOT NULL REFERENCES guilds(guild_id) ON DELETE CASCADE,
             channel_id TEXT,
             channel_name TEXT,
             title TEXT NOT NULL,
             overview TEXT,
             mode TEXT DEFAULT 'auto',
-            recorded_at INTEGER NOT NULL,
+            recorded_at BIGINT NOT NULL,
             duration_sec INTEGER NOT NULL DEFAULT 0,
             duration_str TEXT NOT NULL DEFAULT '0h 00m 00s',
-            size_bytes INTEGER NOT NULL DEFAULT 0,
+            size_bytes BIGINT NOT NULL DEFAULT 0,
             pause_count INTEGER NOT NULL DEFAULT 0,
             storage_mode TEXT DEFAULT 'catbox',
             audio_url TEXT,
@@ -121,78 +122,80 @@ function initSchema(db) {
             sentiment_concerned INTEGER DEFAULT 10,
             participant_count INTEGER DEFAULT 0,
             word_count INTEGER DEFAULT 0,
-            analysis_json TEXT,
-            segments_json TEXT,
+            analysis_json JSONB,
+            segments_json JSONB,
             transcript_text TEXT,
-            created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
-            FOREIGN KEY (guild_id) REFERENCES guilds(guild_id) ON DELETE CASCADE
+            created_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
         );
 
         CREATE INDEX IF NOT EXISTS idx_recordings_guild_date
             ON recordings(guild_id, recorded_at DESC);
 
         CREATE TABLE IF NOT EXISTS recording_participants (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            recording_id TEXT NOT NULL,
+            id SERIAL PRIMARY KEY,
+            recording_id TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
             user_id TEXT,
             display_name TEXT NOT NULL,
-            talk_sec REAL NOT NULL DEFAULT 0,
+            talk_sec DOUBLE PRECISION NOT NULL DEFAULT 0,
             share_pct INTEGER NOT NULL DEFAULT 0,
             turns INTEGER NOT NULL DEFAULT 0,
             words INTEGER NOT NULL DEFAULT 0,
             wpm INTEGER NOT NULL DEFAULT 0,
             role TEXT,
             tone TEXT,
-            summary TEXT,
-            FOREIGN KEY (recording_id) REFERENCES recordings(id) ON DELETE CASCADE
+            summary TEXT
         );
 
         CREATE INDEX IF NOT EXISTS idx_rec_participants_rec
             ON recording_participants(recording_id);
 
         CREATE TABLE IF NOT EXISTS recording_markers (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            recording_id TEXT NOT NULL,
+            id SERIAL PRIMARY KEY,
+            recording_id TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
             timestamp_sec INTEGER NOT NULL DEFAULT 0,
             timestamp_str TEXT NOT NULL DEFAULT '00:00',
             label TEXT NOT NULL,
             marked_by TEXT,
             marked_by_id TEXT,
-            created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000),
-            FOREIGN KEY (recording_id) REFERENCES recordings(id) ON DELETE CASCADE
+            created_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
         );
 
         CREATE INDEX IF NOT EXISTS idx_rec_markers_rec
             ON recording_markers(recording_id);
 
         CREATE TABLE IF NOT EXISTS voice_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            id SERIAL PRIMARY KEY,
             guild_id TEXT NOT NULL,
             event_type TEXT NOT NULL,
             user_id TEXT,
             channel_id TEXT,
-            meta_json TEXT,
-            created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000)
+            meta_json JSONB,
+            created_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
         );
 
         CREATE INDEX IF NOT EXISTS idx_voice_events_guild_time
             ON voice_events(guild_id, created_at DESC);
     `);
+
+    schemaInitialized = true;
+    await migrateLegacyJsonFiles(pool);
+    return pool;
 }
 
-function ensureGuildRow(guildId, meta = {}) {
-    const db = getDb();
-    db.prepare(`
-        INSERT INTO guilds (guild_id, name, icon_url, updated_at)
-        VALUES (?, ?, ?, ?)
-        ON CONFLICT(guild_id) DO UPDATE SET
-            name = COALESCE(excluded.name, guilds.name),
-            icon_url = COALESCE(excluded.icon_url, guilds.icon_url),
-            updated_at = excluded.updated_at
-    `).run(guildId, meta.name || null, meta.iconUrl || null, Date.now());
+async function ensureGuildRow(guildId, meta = {}) {
+    const pool = getPool();
+    await pool.query(
+        `INSERT INTO guilds (guild_id, name, icon_url, updated_at)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (guild_id) DO UPDATE SET
+            name = COALESCE(EXCLUDED.name, guilds.name),
+            icon_url = COALESCE(EXCLUDED.icon_url, guilds.icon_url),
+            updated_at = EXCLUDED.updated_at`,
+        [guildId, meta.name || null, meta.iconUrl || null, Date.now()]
+    );
 }
 
-function migrateLegacyJsonFiles(db) {
+async function migrateLegacyJsonFiles(pool) {
     if (!fs.existsSync(LEGACY_GUILDS_DIR)) return;
     let files = [];
     try {
@@ -201,15 +204,13 @@ function migrateLegacyJsonFiles(db) {
         return;
     }
 
-    const existsStmt = db.prepare('SELECT 1 FROM guilds WHERE guild_id = ?');
-
     for (const file of files) {
         const guildId = file.replace(/\.json$/, '');
-        if (existsStmt.get(guildId)) continue;
-
         try {
+            const exists = await pool.query('SELECT 1 FROM guilds WHERE guild_id = $1', [guildId]);
+            if (exists.rowCount > 0) continue;
             const raw = JSON.parse(fs.readFileSync(path.join(LEGACY_GUILDS_DIR, file), 'utf8'));
-            saveGuildConfig(guildId, raw);
+            await saveGuildConfig(guildId, raw);
             console.log(`[DB] Migrated legacy JSON config for guild ${guildId}`);
         } catch (err) {
             console.error(`[DB] Failed migrating ${file}:`, err.message);
@@ -217,37 +218,27 @@ function migrateLegacyJsonFiles(db) {
     }
 }
 
-function getGuildRow(guildId) {
-    const db = getDb();
-    return db.prepare('SELECT * FROM guilds WHERE guild_id = ?').get(guildId) || null;
-}
+async function loadGuildConfig(guildId) {
+    const pool = getPool();
+    const [guildRes, trigRes, skelRes, pendRes] = await Promise.all([
+        pool.query('SELECT * FROM guilds WHERE guild_id = $1', [guildId]),
+        pool.query('SELECT channel_id, name_format FROM office_triggers WHERE guild_id = $1 ORDER BY created_at ASC', [guildId]),
+        pool.query('SELECT template_id FROM skeleton_templates WHERE guild_id = $1 ORDER BY created_at ASC', [guildId]),
+        pool.query('SELECT retry_id, payload_json FROM pending_uploads WHERE guild_id = $1', [guildId])
+    ]);
 
-/**
- * Load full guild settings (compatible with legacy DataStore schema + extended panel settings).
- */
-function loadGuildConfig(guildId) {
-    const db = getDb();
-    const row = getGuildRow(guildId);
-
-    const triggers = db.prepare(
-        'SELECT channel_id, name_format FROM office_triggers WHERE guild_id = ? ORDER BY created_at ASC'
-    ).all(guildId).map(r => ({
+    const row = guildRes.rows[0] || null;
+    const triggers = trigRes.rows.map(r => ({
         channelId: r.channel_id,
         nameFormat: r.name_format || null
     }));
+    const skeletons = skelRes.rows.map(r => ({ templateId: r.template_id }));
 
-    const skeletons = db.prepare(
-        'SELECT template_id FROM skeleton_templates WHERE guild_id = ? ORDER BY created_at ASC'
-    ).all(guildId).map(r => ({
-        templateId: r.template_id
-    }));
-
-    const pendingRows = db.prepare(
-        'SELECT retry_id, payload_json FROM pending_uploads WHERE guild_id = ?'
-    ).all(guildId);
     const pendingUploads = {};
-    for (const p of pendingRows) {
-        try { pendingUploads[p.retry_id] = JSON.parse(p.payload_json); } catch {}
+    for (const p of pendRes.rows) {
+        pendingUploads[p.retry_id] = typeof p.payload_json === 'string'
+            ? JSON.parse(p.payload_json)
+            : p.payload_json;
     }
 
     const recording = row?.recording_voice_channel_id
@@ -283,18 +274,14 @@ function loadGuildConfig(guildId) {
     };
 }
 
-/**
- * Save full guild configuration atomically to SQLite.
- */
-function saveGuildConfig(guildId, data) {
-    const db = getDb();
-    ensureGuildRow(guildId);
+async function saveGuildConfig(guildId, data) {
+    const pool = getPool();
+    const client = await pool.connect();
 
     const rec = data.recording || null;
     const storage = data.recordingStorage || { mode: 'catbox', folder: null };
     const s = data.settings || {};
 
-    // Normalize legacy single triggerChannelId
     let triggers = Array.isArray(data.offices?.triggers) ? data.offices.triggers : [];
     if (triggers.length === 0 && data.offices?.triggerChannelId) {
         triggers = [{ channelId: data.offices.triggerChannelId, nameFormat: null }];
@@ -305,90 +292,130 @@ function saveGuildConfig(guildId, data) {
         ? data.pendingUploads
         : {};
 
-    db.exec('BEGIN');
     try {
-        db.prepare(`
-            UPDATE guilds SET
-                language = ?,
-                recording_voice_channel_id = ?,
-                recording_log_channel_id = ?,
-                recording_thread_id = ?,
-                storage_mode = ?,
-                storage_folder = ?,
-                office_name_format = COALESCE(?, office_name_format),
-                office_user_limit = COALESCE(?, office_user_limit),
-                office_delete_delay_ms = COALESCE(?, office_delete_delay_ms),
-                skeleton_min_available = COALESCE(?, skeleton_min_available),
-                skeleton_max_per_template = COALESCE(?, skeleton_max_per_template),
-                skeleton_delete_delay_ms = COALESCE(?, skeleton_delete_delay_ms),
-                rate_max_per_min = COALESCE(?, rate_max_per_min),
-                rate_user_cooldown_ms = COALESCE(?, rate_user_cooldown_ms),
-                rate_global_cooldown_ms = COALESCE(?, rate_global_cooldown_ms),
-                antiabuse_blacklist_ms = COALESCE(?, antiabuse_blacklist_ms),
-                updated_at = ?
-            WHERE guild_id = ?
-        `).run(
-            data.language || null,
-            rec?.voiceChannelId || null,
-            rec?.channelId || null,
-            rec?.threadId || null,
-            storage.mode || 'catbox',
-            storage.folder || null,
-            s.officeNameFormat ?? null,
-            s.officeUserLimit ?? null,
-            s.officeDeleteDelayMs ?? null,
-            s.skeletonMinAvailable ?? null,
-            s.skeletonMaxPerTemplate ?? null,
-            s.skeletonDeleteDelayMs ?? null,
-            s.rateMaxPerMin ?? null,
-            s.rateUserCooldownMs ?? null,
-            s.rateGlobalCooldownMs ?? null,
-            s.antiAbuseBlacklistMs ?? null,
-            Date.now(),
-            guildId
+        await client.query('BEGIN');
+
+        await client.query(
+            `INSERT INTO guilds (guild_id, updated_at) VALUES ($1, $2)
+             ON CONFLICT (guild_id) DO NOTHING`,
+            [guildId, Date.now()]
         );
 
-        db.prepare('DELETE FROM office_triggers WHERE guild_id = ?').run(guildId);
-        const insTrigger = db.prepare(
-            'INSERT OR REPLACE INTO office_triggers (guild_id, channel_id, name_format) VALUES (?, ?, ?)'
+        await client.query(
+            `UPDATE guilds SET
+                language = $1,
+                recording_voice_channel_id = $2,
+                recording_log_channel_id = $3,
+                recording_thread_id = $4,
+                storage_mode = $5,
+                storage_folder = $6,
+                office_name_format = COALESCE($7, office_name_format),
+                office_user_limit = COALESCE($8, office_user_limit),
+                office_delete_delay_ms = COALESCE($9, office_delete_delay_ms),
+                skeleton_min_available = COALESCE($10, skeleton_min_available),
+                skeleton_max_per_template = COALESCE($11, skeleton_max_per_template),
+                skeleton_delete_delay_ms = COALESCE($12, skeleton_delete_delay_ms),
+                rate_max_per_min = COALESCE($13, rate_max_per_min),
+                rate_user_cooldown_ms = COALESCE($14, rate_user_cooldown_ms),
+                rate_global_cooldown_ms = COALESCE($15, rate_global_cooldown_ms),
+                antiabuse_blacklist_ms = COALESCE($16, antiabuse_blacklist_ms),
+                updated_at = $17
+             WHERE guild_id = $18`,
+            [
+                data.language || null,
+                rec?.voiceChannelId || null,
+                rec?.channelId || null,
+                rec?.threadId || null,
+                storage.mode || 'catbox',
+                storage.folder || null,
+                s.officeNameFormat ?? null,
+                s.officeUserLimit ?? null,
+                s.officeDeleteDelayMs ?? null,
+                s.skeletonMinAvailable ?? null,
+                s.skeletonMaxPerTemplate ?? null,
+                s.skeletonDeleteDelayMs ?? null,
+                s.rateMaxPerMin ?? null,
+                s.rateUserCooldownMs ?? null,
+                s.rateGlobalCooldownMs ?? null,
+                s.antiAbuseBlacklistMs ?? null,
+                Date.now(),
+                guildId
+            ]
         );
+
+        await client.query('DELETE FROM office_triggers WHERE guild_id = $1', [guildId]);
         for (const tr of triggers) {
-            if (tr?.channelId) insTrigger.run(guildId, tr.channelId, tr.nameFormat || null);
+            if (tr?.channelId) {
+                await client.query(
+                    `INSERT INTO office_triggers (guild_id, channel_id, name_format, created_at)
+                     VALUES ($1, $2, $3, $4)
+                     ON CONFLICT (guild_id, channel_id) DO UPDATE SET name_format = EXCLUDED.name_format`,
+                    [guildId, tr.channelId, tr.nameFormat || null, Date.now()]
+                );
+            }
         }
 
-        db.prepare('DELETE FROM skeleton_templates WHERE guild_id = ?').run(guildId);
-        const insSkel = db.prepare(
-            'INSERT OR REPLACE INTO skeleton_templates (guild_id, template_id) VALUES (?, ?)'
-        );
+        await client.query('DELETE FROM skeleton_templates WHERE guild_id = $1', [guildId]);
         for (const sk of skeletons) {
-            if (sk?.templateId) insSkel.run(guildId, sk.templateId);
+            if (sk?.templateId) {
+                await client.query(
+                    `INSERT INTO skeleton_templates (guild_id, template_id, created_at)
+                     VALUES ($1, $2, $3)
+                     ON CONFLICT (guild_id, template_id) DO NOTHING`,
+                    [guildId, sk.templateId, Date.now()]
+                );
+            }
         }
 
-        db.prepare('DELETE FROM pending_uploads WHERE guild_id = ?').run(guildId);
-        const insPending = db.prepare(
-            'INSERT OR REPLACE INTO pending_uploads (retry_id, guild_id, payload_json) VALUES (?, ?, ?)'
-        );
+        await client.query('DELETE FROM pending_uploads WHERE guild_id = $1', [guildId]);
         for (const [retryId, entry] of Object.entries(pendingUploads)) {
-            insPending.run(retryId, guildId, JSON.stringify(entry));
+            await client.query(
+                `INSERT INTO pending_uploads (retry_id, guild_id, payload_json, created_at)
+                 VALUES ($1, $2, $3::jsonb, $4)
+                 ON CONFLICT (retry_id) DO UPDATE SET payload_json = EXCLUDED.payload_json`,
+                [retryId, guildId, JSON.stringify(entry), Date.now()]
+            );
         }
 
-        db.exec('COMMIT');
+        await client.query('COMMIT');
         return true;
     } catch (error) {
-        db.exec('ROLLBACK');
+        await client.query('ROLLBACK').catch(() => {});
         console.error(`[DB] Error saving config for guild ${guildId}:`, error);
         return false;
+    } finally {
+        client.release();
     }
 }
 
-function listGuildIds() {
-    const db = getDb();
-    return db.prepare('SELECT guild_id FROM guilds ORDER BY guild_id ASC').all().map(r => r.guild_id);
+async function listGuildIds() {
+    const pool = getPool();
+    const res = await pool.query('SELECT guild_id FROM guilds ORDER BY guild_id ASC');
+    return res.rows.map(r => r.guild_id);
+}
+
+// ==================== BETTER AUTH DISCORD ACCOUNT LOOKUP ====================
+
+/**
+ * Resolve the Discord Snowflake ID for a Better Auth user from Better Auth's "account" table.
+ */
+async function getDiscordAccountIdByUserId(userId) {
+    if (!userId) return null;
+    try {
+        const pool = getPool();
+        const res = await pool.query(
+            `SELECT "accountId" FROM "account" WHERE "userId" = $1 AND "providerId" = 'discord' LIMIT 1`,
+            [userId]
+        );
+        return res.rows[0]?.accountId || null;
+    } catch {
+        return null;
+    }
 }
 
 // ==================== RECORDINGS & ANALYTICS ====================
 
-function saveRecording({
+async function saveRecording({
     id,
     guildId,
     channelId = null,
@@ -411,8 +438,8 @@ function saveRecording({
     speakerMetrics = [],
     markers = []
 }) {
-    const db = getDb();
-    ensureGuildRow(guildId);
+    const pool = getPool();
+    const client = await pool.connect();
 
     const emotions = analysis?.emotions || {};
     const breakdown = emotions.breakdown || { positive: 34, neutral: 56, concerned: 10 };
@@ -428,232 +455,325 @@ function saveRecording({
         if (item?.speaker) toneMap.set(item.speaker.toLowerCase(), item);
     }
 
-    db.exec('BEGIN');
     try {
-        db.prepare(`
-            INSERT OR REPLACE INTO recordings (
+        await client.query('BEGIN');
+        await client.query(
+            `INSERT INTO guilds (guild_id, updated_at) VALUES ($1, $2) ON CONFLICT (guild_id) DO NOTHING`,
+            [guildId, Date.now()]
+        );
+
+        await client.query(
+            `INSERT INTO recordings (
                 id, guild_id, channel_id, channel_name, title, overview, mode,
                 recorded_at, duration_sec, duration_str, size_bytes, pause_count,
                 storage_mode, audio_url, local_mp3_path, ai_provider,
                 overall_tone, sentiment_score, sentiment_positive, sentiment_neutral, sentiment_concerned,
                 participant_count, word_count, analysis_json, segments_json, transcript_text, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-            id,
-            guildId,
-            channelId,
-            channelName,
-            title,
-            overview,
-            mode,
-            recordedAt instanceof Date ? recordedAt.getTime() : Number(recordedAt) || Date.now(),
-            Math.max(0, Math.round(durationSec)),
-            durationStr,
-            Math.max(0, Number(sizeBytes) || 0),
-            Math.max(0, Number(pauseCount) || 0),
-            storageMode,
-            audioUrl,
-            localMp3Path,
-            aiProvider,
-            emotions.overallTone || 'Neutral',
-            Math.round(Number(emotions.sentimentScore) || 50),
-            Math.round(Number(breakdown.positive) || 34),
-            Math.round(Number(breakdown.neutral) || 56),
-            Math.round(Number(breakdown.concerned) || 10),
-            speakerMetrics.length,
-            totalWords,
-            JSON.stringify(analysis || {}),
-            JSON.stringify(segments || []),
-            transcript || '',
-            Date.now()
+            ) VALUES (
+                $1, $2, $3, $4, $5, $6, $7,
+                $8, $9, $10, $11, $12,
+                $13, $14, $15, $16,
+                $17, $18, $19, $20, $21,
+                $22, $23, $24::jsonb, $25::jsonb, $26, $27
+            )
+            ON CONFLICT (id) DO UPDATE SET
+                title = EXCLUDED.title,
+                overview = EXCLUDED.overview,
+                duration_sec = EXCLUDED.duration_sec,
+                duration_str = EXCLUDED.duration_str,
+                size_bytes = EXCLUDED.size_bytes,
+                audio_url = EXCLUDED.audio_url,
+                local_mp3_path = EXCLUDED.local_mp3_path,
+                overall_tone = EXCLUDED.overall_tone,
+                sentiment_score = EXCLUDED.sentiment_score,
+                analysis_json = EXCLUDED.analysis_json,
+                segments_json = EXCLUDED.segments_json,
+                transcript_text = EXCLUDED.transcript_text`,
+            [
+                id,
+                guildId,
+                channelId,
+                channelName,
+                title,
+                overview,
+                mode,
+                recordedAt instanceof Date ? recordedAt.getTime() : Number(recordedAt) || Date.now(),
+                Math.max(0, Math.round(durationSec)),
+                durationStr,
+                Math.max(0, Number(sizeBytes) || 0),
+                Math.max(0, Number(pauseCount) || 0),
+                storageMode,
+                audioUrl,
+                localMp3Path,
+                aiProvider,
+                emotions.overallTone || 'Neutral',
+                Math.round(Number(emotions.sentimentScore) || 50),
+                Math.round(Number(breakdown.positive) || 34),
+                Math.round(Number(breakdown.neutral) || 56),
+                Math.round(Number(breakdown.concerned) || 10),
+                speakerMetrics.length,
+                totalWords,
+                JSON.stringify(analysis || {}),
+                JSON.stringify(segments || []),
+                transcript || '',
+                Date.now()
+            ]
         );
 
-        db.prepare('DELETE FROM recording_participants WHERE recording_id = ?').run(id);
-        const insSpeaker = db.prepare(`
-            INSERT INTO recording_participants (
-                recording_id, user_id, display_name, talk_sec, share_pct, turns, words, wpm, role, tone, summary
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `);
+        await client.query('DELETE FROM recording_participants WHERE recording_id = $1', [id]);
         for (const sp of speakerMetrics) {
             const ai = insightMap.get((sp.speaker || '').toLowerCase());
             const tn = toneMap.get((sp.speaker || '').toLowerCase());
-            insSpeaker.run(
-                id,
-                sp.userId || null,
-                sp.speaker || 'Unknown',
-                Number(sp.talkSec) || 0,
-                Number(sp.sharePct) || 0,
-                Number(sp.turns) || 0,
-                Number(sp.words) || 0,
-                Number(sp.wpm) || 0,
-                ai?.role || null,
-                tn?.tone || null,
-                ai?.summary || null
+            await client.query(
+                `INSERT INTO recording_participants (
+                    recording_id, user_id, display_name, talk_sec, share_pct, turns, words, wpm, role, tone, summary
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+                [
+                    id,
+                    sp.userId || null,
+                    sp.speaker || 'Unknown',
+                    Number(sp.talkSec) || 0,
+                    Number(sp.sharePct) || 0,
+                    Number(sp.turns) || 0,
+                    Number(sp.words) || 0,
+                    Number(sp.wpm) || 0,
+                    ai?.role || null,
+                    tn?.tone || null,
+                    ai?.summary || null
+                ]
             );
         }
 
-        db.prepare('DELETE FROM recording_markers WHERE recording_id = ?').run(id);
-        const insMarker = db.prepare(`
-            INSERT INTO recording_markers (
-                recording_id, timestamp_sec, timestamp_str, label, marked_by, marked_by_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
-        `);
+        await client.query('DELETE FROM recording_markers WHERE recording_id = $1', [id]);
         for (const m of markers) {
-            insMarker.run(
-                id,
-                Number(m.timestampSec) || 0,
-                m.timestampStr || '00:00',
-                m.label || 'Important moment',
-                m.markedBy || null,
-                m.markedById || null,
-                Number(m.createdAt) || Date.now()
+            await client.query(
+                `INSERT INTO recording_markers (
+                    recording_id, timestamp_sec, timestamp_str, label, marked_by, marked_by_id, created_at
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+                [
+                    id,
+                    Number(m.timestampSec) || 0,
+                    m.timestampStr || '00:00',
+                    m.label || 'Important moment',
+                    m.markedBy || null,
+                    m.markedById || null,
+                    Number(m.createdAt) || Date.now()
+                ]
             );
         }
 
-        db.exec('COMMIT');
+        await client.query('COMMIT');
         return id;
     } catch (error) {
-        db.exec('ROLLBACK');
+        await client.query('ROLLBACK').catch(() => {});
         console.error('[DB] Error saving recording:', error);
         return null;
+    } finally {
+        client.release();
     }
 }
 
-function listRecordings({ guildId = null, search = '', limit = 50, offset = 0 } = {}) {
-    const db = getDb();
+async function listRecordings({ guildIds = null, guildId = null, search = '', limit = 50, offset = 0 } = {}) {
+    const pool = getPool();
     const where = [];
     const params = [];
 
     if (guildId) {
-        where.push('r.guild_id = ?');
         params.push(guildId);
+        where.push(`r.guild_id = $${params.length}`);
+    } else if (Array.isArray(guildIds)) {
+        if (guildIds.length === 0) return { items: [], total: 0 };
+        params.push(guildIds);
+        where.push(`r.guild_id = ANY($${params.length}::text[])`);
     }
+
     if (search && search.trim()) {
-        const q = `%${search.trim()}%`;
-        where.push('(r.title LIKE ? OR r.overview LIKE ? OR r.transcript_text LIKE ? OR r.channel_name LIKE ?)');
-        params.push(q, q, q, q);
+        params.push(`%${search.trim()}%`);
+        const p = `$${params.length}`;
+        where.push(`(r.title ILIKE ${p} OR r.overview ILIKE ${p} OR r.transcript_text ILIKE ${p} OR r.channel_name ILIKE ${p})`);
     }
 
     const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
-    const rows = db.prepare(`
-        SELECT
-            r.id, r.guild_id, r.channel_id, r.channel_name, r.title, r.overview, r.mode,
-            r.recorded_at, r.duration_sec, r.duration_str, r.size_bytes, r.pause_count,
-            r.storage_mode, r.audio_url, r.local_mp3_path, r.ai_provider,
-            r.overall_tone, r.sentiment_score, r.sentiment_positive, r.sentiment_neutral, r.sentiment_concerned,
-            r.participant_count, r.word_count,
-            (SELECT COUNT(*) FROM recording_markers m WHERE m.recording_id = r.id) AS marker_count
-        FROM recordings r
-        ${whereSql}
-        ORDER BY r.recorded_at DESC
-        LIMIT ? OFFSET ?
-    `).all(...params, limit, offset);
 
-    const total = db.prepare(`SELECT COUNT(*) AS cnt FROM recordings r ${whereSql}`).get(...params)?.cnt || 0;
-    return { items: rows, total };
+    const limitIdx = params.length + 1;
+    const offsetIdx = params.length + 2;
+
+    const [itemsRes, countRes] = await Promise.all([
+        pool.query(
+            `SELECT
+                r.id, r.guild_id, r.channel_id, r.channel_name, r.title, r.overview, r.mode,
+                r.recorded_at::BIGINT AS recorded_at, r.duration_sec, r.duration_str,
+                r.size_bytes::BIGINT AS size_bytes, r.pause_count,
+                r.storage_mode, r.audio_url, r.local_mp3_path, r.ai_provider,
+                r.overall_tone, r.sentiment_score, r.sentiment_positive, r.sentiment_neutral, r.sentiment_concerned,
+                r.participant_count, r.word_count,
+                (SELECT COUNT(*)::INTEGER FROM recording_markers m WHERE m.recording_id = r.id) AS marker_count
+             FROM recordings r
+             ${whereSql}
+             ORDER BY r.recorded_at DESC
+             LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
+            [...params, limit, offset]
+        ),
+        pool.query(`SELECT COUNT(*)::INTEGER AS cnt FROM recordings r ${whereSql}`, params)
+    ]);
+
+    const items = itemsRes.rows.map(r => ({
+        ...r,
+        recorded_at: Number(r.recorded_at),
+        size_bytes: Number(r.size_bytes)
+    }));
+
+    return { items, total: countRes.rows[0]?.cnt || 0 };
 }
 
-function getRecordingById(id) {
-    const db = getDb();
-    const row = db.prepare('SELECT * FROM recordings WHERE id = ?').get(id);
+async function getRecordingById(id) {
+    const pool = getPool();
+    const recRes = await pool.query('SELECT * FROM recordings WHERE id = $1', [id]);
+    const row = recRes.rows[0];
     if (!row) return null;
 
-    const participants = db.prepare(
-        'SELECT * FROM recording_participants WHERE recording_id = ? ORDER BY talk_sec DESC'
-    ).all(id);
+    const [partRes, markRes] = await Promise.all([
+        pool.query('SELECT * FROM recording_participants WHERE recording_id = $1 ORDER BY talk_sec DESC', [id]),
+        pool.query('SELECT * FROM recording_markers WHERE recording_id = $1 ORDER BY timestamp_sec ASC', [id])
+    ]);
 
-    const markers = db.prepare(
-        'SELECT * FROM recording_markers WHERE recording_id = ? ORDER BY timestamp_sec ASC'
-    ).all(id);
-
-    let analysis = {};
-    let segments = [];
-    try { analysis = JSON.parse(row.analysis_json || '{}'); } catch {}
-    try { segments = JSON.parse(row.segments_json || '[]'); } catch {}
+    const analysis = typeof row.analysis_json === 'string'
+        ? JSON.parse(row.analysis_json || '{}')
+        : (row.analysis_json || {});
+    const segments = typeof row.segments_json === 'string'
+        ? JSON.parse(row.segments_json || '[]')
+        : (row.segments_json || []);
 
     return {
         ...row,
+        recorded_at: Number(row.recorded_at),
+        size_bytes: Number(row.size_bytes),
+        created_at: Number(row.created_at),
         analysis,
         segments,
-        participants,
-        markers
+        participants: partRes.rows,
+        markers: markRes.rows.map(m => ({ ...m, created_at: Number(m.created_at) }))
     };
 }
 
-function addRecordingMarker(recordingId, { timestampSec, timestampStr, label, markedBy = 'Web Panel', markedById = null }) {
-    const db = getDb();
-    const rec = db.prepare('SELECT id FROM recordings WHERE id = ?').get(recordingId);
-    if (!rec) return null;
+async function addRecordingMarker(recordingId, { timestampSec, timestampStr, label, markedBy = 'Web Panel', markedById = null }) {
+    const pool = getPool();
+    const exists = await pool.query('SELECT id FROM recordings WHERE id = $1', [recordingId]);
+    if (exists.rowCount === 0) return null;
 
     const now = Date.now();
-    const info = db.prepare(`
-        INSERT INTO recording_markers (recording_id, timestamp_sec, timestamp_str, label, marked_by, marked_by_id, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(recordingId, Math.max(0, Math.round(timestampSec)), timestampStr, label.trim().slice(0, 200), markedBy, markedById, now);
+    const res = await pool.query(
+        `INSERT INTO recording_markers (recording_id, timestamp_sec, timestamp_str, label, marked_by, marked_by_id, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING *`,
+        [recordingId, Math.max(0, Math.round(timestampSec)), timestampStr, label.trim().slice(0, 200), markedBy, markedById, now]
+    );
 
-    return {
-        id: Number(info.lastInsertRowid),
-        recording_id: recordingId,
-        timestamp_sec: Math.max(0, Math.round(timestampSec)),
-        timestamp_str: timestampStr,
-        label: label.trim().slice(0, 200),
-        marked_by: markedBy,
-        created_at: now
-    };
+    const row = res.rows[0];
+    return row ? { ...row, created_at: Number(row.created_at) } : null;
 }
 
-function deleteRecordingMarker(recordingId, markerId) {
-    const db = getDb();
-    const res = db.prepare('DELETE FROM recording_markers WHERE id = ? AND recording_id = ?').run(markerId, recordingId);
-    return res.changes > 0;
+async function deleteRecordingMarker(recordingId, markerId) {
+    const pool = getPool();
+    const res = await pool.query(
+        'DELETE FROM recording_markers WHERE id = $1 AND recording_id = $2',
+        [markerId, recordingId]
+    );
+    return res.rowCount > 0;
 }
 
-function deleteRecording(id) {
-    const db = getDb();
-    const row = db.prepare('SELECT local_mp3_path FROM recordings WHERE id = ?').get(id);
-    if (!row) return false;
-    db.prepare('DELETE FROM recordings WHERE id = ?').run(id);
-    return { deleted: true, localMp3Path: row.local_mp3_path || null };
+async function deleteRecording(id) {
+    const pool = getPool();
+    const res = await pool.query('DELETE FROM recordings WHERE id = $1 RETURNING local_mp3_path', [id]);
+    if (res.rowCount === 0) return false;
+    return { deleted: true, localMp3Path: res.rows[0]?.local_mp3_path || null };
 }
 
 function logVoiceEvent(guildId, eventType, { userId = null, channelId = null, meta = null } = {}) {
     try {
-        const db = getDb();
-        db.prepare(`
-            INSERT INTO voice_events (guild_id, event_type, user_id, channel_id, meta_json, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-        `).run(guildId, eventType, userId, channelId, meta ? JSON.stringify(meta) : null, Date.now());
+        const pool = getPool();
+        pool.query(
+            `INSERT INTO voice_events (guild_id, event_type, user_id, channel_id, meta_json, created_at)
+             VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
+            [guildId, eventType, userId, channelId, meta ? JSON.stringify(meta) : null, Date.now()]
+        ).catch(() => {});
     } catch {}
 }
 
-/**
- * Compute rich server/global analytics for the Web Panel dashboard.
- */
-function getAnalytics({ guildId = null, days = 30 } = {}) {
-    const db = getDb();
+async function getAnalytics({ guildIds = null, guildId = null, days = 30 } = {}) {
+    const pool = getPool();
     const sinceMs = Date.now() - days * 24 * 60 * 60 * 1000;
-    const whereGuild = guildId ? 'WHERE guild_id = ?' : '';
-    const guildParams = guildId ? [guildId] : [];
 
-    const summary = db.prepare(`
-        SELECT
-            COUNT(*) AS total_recordings,
-            COALESCE(SUM(duration_sec), 0) AS total_duration_sec,
-            COALESCE(SUM(word_count), 0) AS total_words,
-            COALESCE(AVG(sentiment_score), 0) AS avg_sentiment,
-            COALESCE(SUM(size_bytes), 0) AS total_size_bytes
-        FROM recordings
-        ${whereGuild}
-    `).get(...guildParams);
+    const scopeParams = [];
+    let guildFilter = '';
+    if (guildId) {
+        scopeParams.push(guildId);
+        guildFilter = 'guild_id = $1';
+    } else if (Array.isArray(guildIds)) {
+        if (guildIds.length === 0) {
+            return {
+                summary: { totalRecordings: 0, totalDurationSec: 0, totalWords: 0, avgSentiment: 0, totalSizeBytes: 0, officesCreated: 0, skeletonsCreated: 0 },
+                daily: [],
+                sentimentTrend: [],
+                topSpeakers: []
+            };
+        }
+        scopeParams.push(guildIds);
+        guildFilter = 'guild_id = ANY($1::text[])';
+    }
 
-    const recentRecordings = db.prepare(`
-        SELECT id, title, recorded_at, duration_sec, sentiment_score, overall_tone, participant_count
-        FROM recordings
-        ${guildId ? 'WHERE guild_id = ? AND recorded_at >= ?' : 'WHERE recorded_at >= ?'}
-        ORDER BY recorded_at ASC
-    `).all(...(guildId ? [guildId, sinceMs] : [sinceMs]));
+    const whereAll = guildFilter ? `WHERE ${guildFilter}` : '';
+    const sinceIdx = scopeParams.length + 1;
+    const whereRecent = guildFilter
+        ? `WHERE ${guildFilter} AND recorded_at >= $${sinceIdx}`
+        : `WHERE recorded_at >= $1`;
+    const whereEvents = guildFilter
+        ? `WHERE ${guildFilter} AND created_at >= $${sinceIdx}`
+        : `WHERE created_at >= $1`;
+    const whereSpeakers = guildFilter
+        ? `WHERE r.${guildFilter}`
+        : '';
 
-    // Daily buckets for recordings & channel activity
+    const [summaryRes, recentRes, eventsRes, speakersRes] = await Promise.all([
+        pool.query(
+            `SELECT
+                COUNT(*)::INTEGER AS total_recordings,
+                COALESCE(SUM(duration_sec), 0)::INTEGER AS total_duration_sec,
+                COALESCE(SUM(word_count), 0)::INTEGER AS total_words,
+                COALESCE(AVG(sentiment_score), 0)::DOUBLE PRECISION AS avg_sentiment,
+                COALESCE(SUM(size_bytes), 0)::BIGINT AS total_size_bytes
+             FROM recordings ${whereAll}`,
+            scopeParams
+        ),
+        pool.query(
+            `SELECT id, title, recorded_at::BIGINT AS recorded_at, duration_sec, sentiment_score, overall_tone, participant_count
+             FROM recordings ${whereRecent}
+             ORDER BY recorded_at ASC`,
+            [...scopeParams, sinceMs]
+        ),
+        pool.query(
+            `SELECT event_type, created_at::BIGINT AS created_at
+             FROM voice_events ${whereEvents}`,
+            [...scopeParams, sinceMs]
+        ),
+        pool.query(
+            `SELECT
+                MIN(p.display_name) AS display_name,
+                COUNT(DISTINCT p.recording_id)::INTEGER AS calls,
+                ROUND(SUM(p.talk_sec))::INTEGER AS total_talk_sec,
+                SUM(p.words)::INTEGER AS total_words,
+                COALESCE(ROUND(AVG(NULLIF(p.wpm, 0)))::INTEGER, 0) AS avg_wpm
+             FROM recording_participants p
+             INNER JOIN recordings r ON r.id = p.recording_id
+             ${whereSpeakers}
+             GROUP BY LOWER(p.display_name)
+             ORDER BY total_talk_sec DESC
+             LIMIT 10`,
+            scopeParams
+        )
+    ]);
+
+    const summary = summaryRes.rows[0] || {};
     const dailyMap = new Map();
     for (let i = days - 1; i >= 0; i--) {
         const d = new Date(Date.now() - i * 86400000);
@@ -661,8 +781,8 @@ function getAnalytics({ guildId = null, days = 30 } = {}) {
         dailyMap.set(key, { date: key, recordings: 0, durationMin: 0, offices: 0, skeletons: 0 });
     }
 
-    for (const r of recentRecordings) {
-        const key = new Date(r.recorded_at).toISOString().slice(0, 10);
+    for (const r of recentRes.rows) {
+        const key = new Date(Number(r.recorded_at)).toISOString().slice(0, 10);
         const bucket = dailyMap.get(key);
         if (bucket) {
             bucket.recordings += 1;
@@ -670,16 +790,10 @@ function getAnalytics({ guildId = null, days = 30 } = {}) {
         }
     }
 
-    const recentEvents = db.prepare(`
-        SELECT event_type, created_at
-        FROM voice_events
-        ${guildId ? 'WHERE guild_id = ? AND created_at >= ?' : 'WHERE created_at >= ?'}
-    `).all(...(guildId ? [guildId, sinceMs] : [sinceMs]));
-
     let officesCreated = 0;
     let skeletonsCreated = 0;
-    for (const ev of recentEvents) {
-        const key = new Date(ev.created_at).toISOString().slice(0, 10);
+    for (const ev of eventsRes.rows) {
+        const key = new Date(Number(ev.created_at)).toISOString().slice(0, 10);
         const bucket = dailyMap.get(key);
         if (ev.event_type === 'office_created') {
             officesCreated += 1;
@@ -690,53 +804,40 @@ function getAnalytics({ guildId = null, days = 30 } = {}) {
         }
     }
 
-    // Speaker leaderboard across calls
-    const topSpeakers = db.prepare(`
-        SELECT
-            p.display_name,
-            COUNT(DISTINCT p.recording_id) AS calls,
-            ROUND(SUM(p.talk_sec)) AS total_talk_sec,
-            SUM(p.words) AS total_words,
-            ROUND(AVG(CASE WHEN p.wpm > 0 THEN p.wpm END)) AS avg_wpm
-        FROM recording_participants p
-        INNER JOIN recordings r ON r.id = p.recording_id
-        ${guildId ? 'WHERE r.guild_id = ?' : ''}
-        GROUP BY LOWER(p.display_name)
-        ORDER BY total_talk_sec DESC
-        LIMIT 10
-    `).all(...guildParams);
-
-    const sentimentTrend = recentRecordings.slice(-20).map(r => ({
+    const sentimentTrend = recentRes.rows.slice(-20).map(r => ({
         id: r.id,
         title: r.title,
-        date: new Date(r.recorded_at).toISOString().slice(0, 10),
+        date: new Date(Number(r.recorded_at)).toISOString().slice(0, 10),
         score: r.sentiment_score,
         tone: r.overall_tone
     }));
 
     return {
         summary: {
-            totalRecordings: summary?.total_recordings || 0,
-            totalDurationSec: summary?.total_duration_sec || 0,
-            totalWords: summary?.total_words || 0,
-            avgSentiment: Math.round(summary?.avg_sentiment || 0),
-            totalSizeBytes: summary?.total_size_bytes || 0,
+            totalRecordings: summary.total_recordings || 0,
+            totalDurationSec: summary.total_duration_sec || 0,
+            totalWords: summary.total_words || 0,
+            avgSentiment: Math.round(summary.avg_sentiment || 0),
+            totalSizeBytes: Number(summary.total_size_bytes || 0),
             officesCreated,
             skeletonsCreated
         },
         daily: [...dailyMap.values()],
         sentimentTrend,
-        topSpeakers
+        topSpeakers: speakersRes.rows
     };
 }
 
 module.exports = {
-    getDb,
-    resetDbForTests,
+    getPool,
+    setPoolForTests,
+    closePool,
+    initDatabase,
     ensureGuildRow,
     loadGuildConfig,
     saveGuildConfig,
     listGuildIds,
+    getDiscordAccountIdByUserId,
     saveRecording,
     listRecordings,
     getRecordingById,

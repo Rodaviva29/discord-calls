@@ -69,15 +69,33 @@
     return data;
   }
 
-  function showAuth() {
+  function showAuth(message = '') {
     $('appShell').classList.add('hidden');
     $('authScreen').classList.remove('hidden');
+    if (message) {
+      $('loginError').textContent = message;
+      $('loginError').classList.remove('hidden');
+    }
   }
 
-  function showApp(authRequired) {
+  function showApp(authMeta) {
     $('authScreen').classList.add('hidden');
     $('appShell').classList.remove('hidden');
-    $('logoutBtn').classList.toggle('hidden', !authRequired);
+    $('logoutBtn').classList.toggle('hidden', !authMeta?.authRequired);
+
+    const badge = $('userBadge');
+    if (authMeta?.user) {
+      const name = authMeta.user.name || 'Discord User';
+      const initial = name.charAt(0).toUpperCase() || 'D';
+      const role = authMeta.isSuperAdmin ? 'Super admin' : 'Server admin';
+      const avatar = authMeta.user.image
+        ? `<img class="user-avatar" src="${esc(authMeta.user.image)}" alt="" />`
+        : `<div class="user-avatar">${esc(initial)}</div>`;
+      badge.innerHTML = `${avatar}<div class="user-info"><span class="user-name">${esc(name)}</span><span class="user-role">${esc(role)}</span></div>`;
+      badge.classList.remove('hidden');
+    } else {
+      badge.classList.add('hidden');
+    }
   }
 
   // ---- Navigation & Hash Routing ----
@@ -436,7 +454,7 @@
       <div class="page-head">
         <div>
           <h1>Recordings</h1>
-          <div class="page-sub">${data.total} call(s) indexed in SQLite</div>
+          <div class="page-sub">${data.total} call(s) indexed in PostgreSQL</div>
         </div>
         <div class="row-gap" style="min-width:260px">
           <input id="recSearchInput" type="search" class="input" placeholder="Search titles, topics, transcripts" value="${esc(state.recSearch)}" />
@@ -1035,7 +1053,7 @@
 
     $('viewRoot').innerHTML = `
       <div class="page-head">
-        <div><h1>Settings</h1><div class="page-sub">All changes persist in SQLite and apply live without restarting the bot</div></div>
+        <div><h1>Settings</h1><div class="page-sub">All changes persist in PostgreSQL and apply live without restarting the bot</div></div>
       </div>
 
       <form id="settingsForm" class="stack" style="gap:24px">
@@ -1260,21 +1278,39 @@
       $('themeToggle').textContent = next === 'dark' ? 'Light mode' : 'Dark mode';
     };
 
-    $('loginForm').onsubmit = async (e) => {
-      e.preventDefault();
+    $('discordLoginBtn').onclick = async () => {
+      const btn = $('discordLoginBtn');
       $('loginError').classList.add('hidden');
+      btn.disabled = true;
       try {
-        await api('/api/auth/login', { method: 'POST', body: { secret: $('secretInput').value } });
-        $('secretInput').value = '';
-        await startAuthenticated();
+        const res = await fetch('/api/auth/sign-in/social', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider: 'discord',
+            callbackURL: `${window.location.origin}/`
+          })
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.url) {
+          throw new Error(data.message || data.error || 'Failed to start Discord OAuth2 sign-in');
+        }
+        window.location.href = data.url;
       } catch (err) {
+        btn.disabled = false;
         $('loginError').textContent = err.message;
         $('loginError').classList.remove('hidden');
       }
     };
 
     $('logoutBtn').onclick = async () => {
-      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
+      await fetch('/api/auth/sign-out', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      }).catch(() => {});
       showAuth();
     };
 
@@ -1289,21 +1325,22 @@
 
     window.addEventListener('hashchange', renderCurrentRoute);
 
-    const authStatus = await fetch('/api/auth/status', { credentials: 'same-origin' }).then(r => r.json());
+    const authStatus = await fetch('/api/auth/me', { credentials: 'same-origin' }).then(r => r.json());
     if (authStatus.authenticated) {
-      showApp(authStatus.authRequired);
+      showApp(authStatus);
       await loadBootstrap();
       await renderCurrentRoute();
     } else {
-      showAuth();
+      const urlErr = new URLSearchParams(window.location.search).get('error');
+      if (!authStatus.discordConfigured) {
+        $('discordLoginBtn').disabled = true;
+        showAuth('Discord OAuth2 is not configured yet. Set DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET in .env.');
+      } else if (urlErr) {
+        showAuth(`Sign-in error: ${urlErr}`);
+      } else {
+        showAuth();
+      }
     }
-  }
-
-  async function startAuthenticated() {
-    const authStatus = await fetch('/api/auth/status', { credentials: 'same-origin' }).then(r => r.json());
-    showApp(authStatus.authRequired);
-    await loadBootstrap();
-    await renderCurrentRoute();
   }
 
   init();

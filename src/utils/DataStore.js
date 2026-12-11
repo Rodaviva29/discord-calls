@@ -4,7 +4,7 @@ const db = require('../db/database');
 const GUILDS_DIR = path.join(__dirname, '..', 'config', 'guilds');
 
 /**
- * SQLite-backed per-guild DataStore (preserves 100% API compatibility with v2.x commands).
+ * PostgreSQL-backed async per-guild DataStore.
  */
 class DataStore {
     constructor(guildId) {
@@ -14,21 +14,21 @@ class DataStore {
         this.guildId = guildId;
     }
 
-    load() {
+    async load() {
         return db.loadGuildConfig(this.guildId);
     }
 
-    save(data) {
+    async save(data) {
         return db.saveGuildConfig(this.guildId, data);
     }
 
-    update(updates) {
-        const currentData = this.load();
+    async update(updates) {
+        const currentData = await this.load();
         const newData = { ...currentData, ...updates };
         return this.save(newData);
     }
 
-    static listGuildIds() {
+    static async listGuildIds() {
         return db.listGuildIds();
     }
 

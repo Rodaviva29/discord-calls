@@ -4,6 +4,7 @@ const { Client, GatewayIntentBits, Collection } = require('discord.js');
 const { loadEvents } = require('./handlers/eventHandler');
 const { loadCommands } = require('./handlers/commandHandler');
 const VoiceRecorder = require('./managers/VoiceRecorder');
+const db = require('./db/database');
 const config = require('./config/bot');
 
 const client = new Client({
@@ -117,6 +118,7 @@ async function gracefulShutdown(signal) {
         if (client.webServer) {
             try { client.webServer.close(); } catch {}
         }
+        await db.closePool().catch(() => {});
         client.destroy();
         process.exit(0);
     }
