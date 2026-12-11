@@ -1,0 +1,16 @@
+services:
+  discord-calls:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: discord-calls
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - recordings:/app/recordings
+      - guilds:/app/src/config/guilds
+
+volumes:
+  recordings:
+  guilds:

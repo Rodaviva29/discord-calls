@@ -1,0 +1,9 @@
+node_modules/
+.history
+.env
+*.log
+.DS_Store
+.vscode
+src/config/channels.json
+src/config/guilds/*.json
+recordings/

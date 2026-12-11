@@ -1,0 +1,10 @@
+node_modules
+.git
+.history
+.vscode
+.env
+*.log
+recordings
+src/config/guilds/*.json
+src/config/channels.json
+README.md
