@@ -2,6 +2,8 @@ const { ActivityType } = require('discord.js');
 const ChannelManager = require('../managers/ChannelManager');
 const config = require('../config/bot');
 const DataStore = require('../utils/DataStore');
+const db = require('../db/database');
+const { startWebServer } = require('../web/server');
 const { getBaseRecordingsDir } = require('../utils/recordingStorage');
 const { RENAME_COOLDOWN_MS } = require('../utils/officeHelpers');
 const { getVoiceConnections } = require('@discordjs/voice');
@@ -22,6 +24,14 @@ module.exports = {
             for (const [, conn] of existingConnections) {
                 try { conn.destroy(); } catch {}
             }
+        }
+
+        // Sync connected guild metadata into SQLite
+        for (const [, guild] of client.guilds.cache) {
+            db.ensureGuildRow(guild.id, {
+                name: guild.name,
+                iconUrl: guild.iconURL({ size: 64 }) || null
+            });
         }
 
         // Initialize channel manager (loads all configured guilds)
@@ -77,6 +87,11 @@ module.exports = {
         setInterval(() => {
             cleanupRateLimits(client);
         }, config.rateLimit.cleanupIntervalMs);
+
+        // Start Web Panel HTTP server if enabled
+        if ((process.env.WEB_PANEL_ENABLED || 'true').toLowerCase() !== 'false') {
+            client.webServer = startWebServer(client);
+        }
 
         console.log(`System active (${guildIds.length} configured guild(s))`);
     }

@@ -200,4 +200,134 @@ for (const f of cmdFiles) {
 }
 console.log(`All command & context-menu modules loaded cleanly (${cmdKeys.size} total).`);
 
-console.log('\nALL CHECKS PASSED!');
+// 8. Verify SQLite database + Web Panel REST API integration
+async function runDbAndWebTests() {
+    process.env.DATABASE_PATH = ':memory:';
+    process.env.WEB_PANEL_SECRET = 'ci-test-secret-token';
+    process.env.WEB_PANEL_AUTH = '';
+
+    const db = require('../src/db/database');
+    db.resetDbForTests();
+    db.getDb();
+
+    // Test guild config save/load (including legacy triggerChannelId migration)
+    db.saveGuildConfig('guild_1', {
+        language: 'pt',
+        offices: { triggerChannelId: 'ch_trigger_1' },
+        skeletons: [{ templateId: 'ch_skel_1' }],
+        recordingStorage: { mode: 'local', folder: 'team-calls' },
+        settings: { officeUserLimit: 8, rateMaxPerMin: 15 }
+    });
+    const loadedCfg = db.loadGuildConfig('guild_1');
+    assert.strictEqual(loadedCfg.language, 'pt');
+    assert.strictEqual(loadedCfg.offices.triggers[0].channelId, 'ch_trigger_1');
+    assert.strictEqual(loadedCfg.settings.officeUserLimit, 8);
+
+    // Test recording + speaker metrics + markers + telemetry + analytics
+    db.saveRecording({
+        id: 'rec_ci_1',
+        guildId: 'guild_1',
+        channelId: 'vc_1',
+        channelName: 'Staff Sync',
+        title: 'CI Launch Sync',
+        overview: 'Verified database and web panel.',
+        durationSec: 120,
+        durationStr: '0h 02m 00s',
+        sizeBytes: 102400,
+        pauseCount: 1,
+        storageMode: 'local',
+        aiProvider: 'Groq',
+        analysis: parsedAnalysis,
+        segments: [
+            { speaker: 'Alice', start: 2, end: 25, text: 'Let us review the launch plan.' },
+            { speaker: 'Bob', start: 26, end: 52, text: 'Everything is passing in CI.' }
+        ],
+        transcript: '[00:02] Alice: Let us review the launch plan.',
+        speakerMetrics: [
+            { speaker: 'Alice', talkSec: 23, sharePct: 47, turns: 1, words: 6, wpm: 16 },
+            { speaker: 'Bob', talkSec: 26, sharePct: 53, turns: 1, words: 5, wpm: 12 }
+        ],
+        markers: [{ timestampSec: 70, timestampStr: '01:10', label: 'Launch date locked', markedBy: 'Alice' }]
+    });
+    db.logVoiceEvent('guild_1', 'office_created', { userId: 'u1', channelId: 'c1' });
+
+    const analytics = db.getAnalytics({ guildId: 'guild_1', days: 14 });
+    assert.strictEqual(analytics.summary.totalRecordings, 1);
+    assert.strictEqual(analytics.summary.officesCreated, 1);
+    assert.strictEqual(analytics.topSpeakers.length, 2);
+
+    // Boot Web Panel HTTP server on ephemeral port and test auth + REST endpoints
+    const { createWebServer } = require('../src/web/server');
+    const server = createWebServer(null);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+        // Static SPA serves 200
+        const homeRes = await fetch(`${base}/`);
+        assert.strictEqual(homeRes.status, 200);
+        assert((await homeRes.text()).includes('Discord Calls'));
+
+        // Protected endpoint rejects without auth
+        const unauthRes = await fetch(`${base}/api/recordings`);
+        assert.strictEqual(unauthRes.status, 401);
+
+        // Login returns session cookie
+        const loginRes = await fetch(`${base}/api/auth/login`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ secret: 'ci-test-secret-token' })
+        });
+        assert.strictEqual(loginRes.status, 200);
+        const setCookie = loginRes.headers.get('set-cookie');
+        assert(setCookie && setCookie.includes('dc_session='));
+        const cookieHeader = setCookie.split(';')[0];
+
+        // Authenticated endpoints work
+        const recsRes = await fetch(`${base}/api/recordings?guildId=guild_1`, { headers: { Cookie: cookieHeader } });
+        assert.strictEqual(recsRes.status, 200);
+        const recsJson = await recsRes.json();
+        assert.strictEqual(recsJson.total, 1);
+        assert.strictEqual(recsJson.items[0].id, 'rec_ci_1');
+
+        const detailRes = await fetch(`${base}/api/recordings/rec_ci_1`, { headers: { Cookie: cookieHeader } });
+        assert.strictEqual(detailRes.status, 200);
+        const detailJson = await detailRes.json();
+        assert.strictEqual(detailJson.markers.length, 1);
+
+        // Add marker via Web API
+        const addMRes = await fetch(`${base}/api/recordings/rec_ci_1/markers`, {
+            method: 'POST',
+            headers: { Cookie: cookieHeader, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ timestampSec: 95, label: 'Web Panel bookmark' })
+        });
+        assert.strictEqual(addMRes.status, 201);
+
+        // Export HTML via Web API
+        const exportRes = await fetch(`${base}/api/recordings/rec_ci_1/export?format=html`, { headers: { Cookie: cookieHeader } });
+        assert.strictEqual(exportRes.status, 200);
+        assert((await exportRes.text()).includes('Web Panel bookmark'));
+
+        // Update guild config via Web API
+        const putCfgRes = await fetch(`${base}/api/guilds/guild_1/config`, {
+            method: 'PUT',
+            headers: { Cookie: cookieHeader, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ language: 'es', settings: { skeletonMaxPerTemplate: 12 } })
+        });
+        assert.strictEqual(putCfgRes.status, 200);
+        assert.strictEqual(db.loadGuildConfig('guild_1').language, 'es');
+        assert.strictEqual(db.loadGuildConfig('guild_1').settings.skeletonMaxPerTemplate, 12);
+    } finally {
+        await new Promise(resolve => server.close(resolve));
+        db.resetDbForTests();
+    }
+
+    console.log('SQLite DB & Web Panel API integration checks passed.');
+    console.log('\nALL CHECKS PASSED!');
+}
+
+runDbAndWebTests().catch(err => {
+    console.error('Integration test failed:', err);
+    process.exit(1);
+});

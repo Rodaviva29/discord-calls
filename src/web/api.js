@@ -1,0 +1,667 @@
+const fs = require('fs');
+const path = require('path');
+const { ChannelType } = require('discord.js');
+const db = require('../db/database');
+const { getBaseRecordingsDir, sanitizeFolderName } = require('../utils/recordingStorage');
+const { getTranscriptionConfig, getSummaryConfig } = require('../utils/aiProvider');
+const { isS3Configured } = require('../utils/s3Upload');
+const { formatTimestamp } = require('../utils/transcriber');
+const { formatAnalysisAsMarkdown } = require('../utils/summarizer');
+const { generateHtmlReport } = require('../utils/reportGenerator');
+const { getOfficeLockState, toggleOfficeLock, renameOffice, setOfficeLimit } = require('../utils/officeHelpers');
+const { SUPPORTED_LOCALES } = require('../utils/i18n');
+const auth = require('./auth');
+
+function sendJson(res, status, data, extraHeaders = {}) {
+    const body = JSON.stringify(data);
+    res.writeHead(status, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        ...extraHeaders
+    });
+    res.end(body);
+}
+
+async function readJsonBody(req, maxBytes = 1024 * 1024) {
+    return new Promise((resolve, reject) => {
+        const chunks = [];
+        let size = 0;
+        req.on('data', (chunk) => {
+            size += chunk.length;
+            if (size > maxBytes) {
+                reject(new Error('Request body too large'));
+                req.destroy();
+                return;
+            }
+            chunks.push(chunk);
+        });
+        req.on('end', () => {
+            if (chunks.length === 0) return resolve({});
+            try {
+                resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+            } catch {
+                reject(new Error('Invalid JSON body'));
+            }
+        });
+        req.on('error', reject);
+    });
+}
+
+function streamAudioFile(req, res, filePath) {
+    const stat = fs.statSync(filePath);
+    const total = stat.size;
+    const range = req.headers.range;
+
+    if (range) {
+        const match = range.match(/bytes=(\d*)-(\d*)/);
+        const start = match && match[1] ? Number.parseInt(match[1], 10) : 0;
+        const end = match && match[2] ? Math.min(total - 1, Number.parseInt(match[2], 10)) : total - 1;
+        if (start >= total || start > end) {
+            res.writeHead(416, { 'Content-Range': `bytes */${total}` });
+            return res.end();
+        }
+        res.writeHead(206, {
+            'Content-Range': `bytes ${start}-${end}/${total}`,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': end - start + 1,
+            'Content-Type': 'audio/mpeg'
+        });
+        fs.createReadStream(filePath, { start, end }).pipe(res);
+    } else {
+        res.writeHead(200, {
+            'Content-Length': total,
+            'Accept-Ranges': 'bytes',
+            'Content-Type': 'audio/mpeg'
+        });
+        fs.createReadStream(filePath).pipe(res);
+    }
+}
+
+async function handleApiRequest(req, res, urlObj, client) {
+    const pathname = urlObj.pathname;
+    const method = req.method.toUpperCase();
+
+    // ---- Auth endpoints (public) ----
+    if (pathname === '/api/auth/status' && method === 'GET') {
+        return sendJson(res, 200, {
+            authenticated: auth.isAuthenticated(req),
+            authRequired: !auth.isAuthDisabled()
+        });
+    }
+
+    if (pathname === '/api/auth/login' && method === 'POST') {
+        try {
+            const body = await readJsonBody(req);
+            if (!auth.verifySecret(body.secret)) {
+                return sendJson(res, 401, { error: 'Invalid access token' });
+            }
+            const cookie = auth.createSessionCookie(auth.getPanelSecret());
+            return sendJson(res, 200, { ok: true }, { 'Set-Cookie': cookie });
+        } catch (err) {
+            return sendJson(res, 400, { error: err.message });
+        }
+    }
+
+    if (pathname === '/api/auth/logout' && method === 'POST') {
+        return sendJson(res, 200, { ok: true }, { 'Set-Cookie': auth.clearSessionCookie() });
+    }
+
+    // ---- Auth guard for all remaining /api/* endpoints ----
+    if (!auth.isAuthenticated(req)) {
+        return sendJson(res, 401, { error: 'Unauthorized' });
+    }
+
+    // ---- Bot Status ----
+    if (pathname === '/api/status' && method === 'GET') {
+        let activeOffices = 0;
+        let activeSkeletons = 0;
+        const activeRecordings = [];
+
+        if (client?.guildState) {
+            for (const [gid, st] of client.guildState) {
+                activeOffices += st.offices?.size || 0;
+                activeSkeletons += st.skeletons?.size || 0;
+                if (st.voiceRecorder?.isRecording()) {
+                    const g = client.guilds?.cache?.get(gid);
+                    activeRecordings.push({
+                        guildId: gid,
+                        guildName: g?.name || gid,
+                        channelId: st.voiceRecorder.getActiveChannelId(),
+                        channelName: st.voiceRecorder.activeVoiceChannelName,
+                        paused: st.voiceRecorder.isPaused(),
+                        durationStr: st.voiceRecorder.getRecordingDuration(),
+                        elapsedSec: Math.floor(st.voiceRecorder.getEffectiveElapsedMs() / 1000),
+                        participants: st.voiceRecorder.getParticipants().length,
+                        markers: st.voiceRecorder.getMarkers().length
+                    });
+                }
+            }
+        }
+
+        const transCfg = getTranscriptionConfig();
+        const sumCfg = getSummaryConfig();
+
+        return sendJson(res, 200, {
+            botTag: client?.user?.tag || 'Offline',
+            uptimeMs: client?.uptime || 0,
+            pingMs: client?.ws?.ping ?? -1,
+            guildCount: client?.guilds?.cache?.size || db.listGuildIds().length,
+            activeOffices,
+            activeSkeletons,
+            activeRecordings,
+            providers: {
+                transcription: transCfg ? `${transCfg.displayName} (${transCfg.model})` : null,
+                summary: sumCfg ? `${sumCfg.displayName} (${sumCfg.model})` : null,
+                s3: isS3Configured()
+            }
+        });
+    }
+
+    // ---- Guilds List ----
+    if (pathname === '/api/guilds' && method === 'GET') {
+        const guildMap = new Map();
+
+        if (client?.guilds?.cache) {
+            for (const [id, g] of client.guilds.cache) {
+                const st = client.getGuildState(id);
+                guildMap.set(id, {
+                    id,
+                    name: g.name,
+                    iconUrl: g.iconURL({ size: 64 }) || null,
+                    memberCount: g.memberCount || 0,
+                    activeOffices: st.offices.size,
+                    activeSkeletons: st.skeletons.size,
+                    isRecording: st.voiceRecorder?.isRecording() || false,
+                    isPaused: st.voiceRecorder?.isPaused() || false,
+                    language: st.language || 'en'
+                });
+            }
+        }
+
+        // Also include guilds present in SQLite
+        for (const id of db.listGuildIds()) {
+            if (!guildMap.has(id)) {
+                const cfg = db.loadGuildConfig(id);
+                guildMap.set(id, {
+                    id,
+                    name: `Server ${id}`,
+                    iconUrl: null,
+                    memberCount: 0,
+                    activeOffices: 0,
+                    activeSkeletons: 0,
+                    isRecording: false,
+                    isPaused: false,
+                    language: cfg.language || 'en'
+                });
+            }
+        }
+
+        return sendJson(res, 200, { guilds: [...guildMap.values()] });
+    }
+
+    // ---- Analytics ----
+    if (pathname === '/api/analytics' && method === 'GET') {
+        const guildId = urlObj.searchParams.get('guildId') || null;
+        const days = Math.min(90, Math.max(7, Number.parseInt(urlObj.searchParams.get('days') || '30', 10) || 30));
+        return sendJson(res, 200, db.getAnalytics({ guildId, days }));
+    }
+
+    // ---- Recordings List ----
+    if (pathname === '/api/recordings' && method === 'GET') {
+        const guildId = urlObj.searchParams.get('guildId') || null;
+        const search = urlObj.searchParams.get('search') || '';
+        const limit = Math.min(100, Math.max(1, Number.parseInt(urlObj.searchParams.get('limit') || '50', 10) || 50));
+        const offset = Math.max(0, Number.parseInt(urlObj.searchParams.get('offset') || '0', 10) || 0);
+        return sendJson(res, 200, db.listRecordings({ guildId, search, limit, offset }));
+    }
+
+    // ---- Single Recording Routes: /api/recordings/:id/... ----
+    const recMatch = pathname.match(/^\/api\/recordings\/([^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?$/);
+    if (recMatch) {
+        const recId = decodeURIComponent(recMatch[1]);
+        const sub = recMatch[2] || null;
+        const subId = recMatch[3] || null;
+
+        if (!sub && method === 'GET') {
+            const rec = db.getRecordingById(recId);
+            if (!rec) return sendJson(res, 404, { error: 'Recording not found' });
+            const hasLocalAudio = Boolean(
+                rec.local_mp3_path && fs.existsSync(path.join(getBaseRecordingsDir(), rec.local_mp3_path))
+            );
+            return sendJson(res, 200, { ...rec, hasLocalAudio });
+        }
+
+        if (!sub && method === 'DELETE') {
+            const result = db.deleteRecording(recId);
+            if (!result) return sendJson(res, 404, { error: 'Recording not found' });
+            if (result.localMp3Path) {
+                try {
+                    const full = path.join(getBaseRecordingsDir(), result.localMp3Path);
+                    if (fs.existsSync(full)) fs.unlinkSync(full);
+                } catch {}
+            }
+            return sendJson(res, 200, { ok: true });
+        }
+
+        if (sub === 'audio' && method === 'GET') {
+            const rec = db.getRecordingById(recId);
+            if (!rec) return sendJson(res, 404, { error: 'Recording not found' });
+
+            if (rec.local_mp3_path) {
+                const full = path.resolve(getBaseRecordingsDir(), rec.local_mp3_path);
+                if (full.startsWith(getBaseRecordingsDir()) && fs.existsSync(full)) {
+                    return streamAudioFile(req, res, full);
+                }
+            }
+            if (rec.audio_url) {
+                res.writeHead(302, { Location: rec.audio_url });
+                return res.end();
+            }
+            return sendJson(res, 404, { error: 'Audio file not available' });
+        }
+
+        if (sub === 'export' && method === 'GET') {
+            const rec = db.getRecordingById(recId);
+            if (!rec) return sendJson(res, 404, { error: 'Recording not found' });
+            const fmt = (urlObj.searchParams.get('format') || 'html').toLowerCase();
+            const guildName = client?.guilds?.cache?.get(rec.guild_id)?.name || rec.guild_id;
+
+            if (fmt === 'md') {
+                const mdSummary = formatAnalysisAsMarkdown(rec.analysis || {});
+                const markerLines = rec.markers.length > 0
+                    ? `\n\n## Bookmarked Timestamps\n${rec.markers.map(m => `- \`${m.timestamp_str}\` — ${m.label}`).join('\n')}`
+                    : '';
+                const md = `# ${rec.title}\n\n- **Duration:** ${rec.duration_str}\n- **Channel:** #${rec.channel_name}\n\n${mdSummary}${markerLines}\n\n---\n\n## Full Transcript\n\n${rec.transcript_text || ''}\n`;
+                res.writeHead(200, {
+                    'Content-Type': 'text/markdown; charset=utf-8',
+                    'Content-Disposition': `attachment; filename="${rec.id}.md"`
+                });
+                return res.end(md);
+            }
+
+            const html = generateHtmlReport({
+                analysis: rec.analysis,
+                segments: rec.segments,
+                transcript: rec.transcript_text,
+                participantNames: rec.participants.map(p => p.display_name),
+                durationStr: rec.duration_str,
+                durationSec: rec.duration_sec,
+                channelName: rec.channel_name || 'Voice Channel',
+                guildName,
+                recordedAt: new Date(rec.recorded_at),
+                markers: rec.markers.map(m => ({
+                    timestampSec: m.timestamp_sec,
+                    timestampStr: m.timestamp_str,
+                    label: m.label,
+                    markedBy: m.marked_by
+                })),
+                pauseCount: rec.pause_count,
+                audioUrl: rec.audio_url || null,
+                providerName: rec.ai_provider || ''
+            });
+            res.writeHead(200, {
+                'Content-Type': 'text/html; charset=utf-8',
+                'Content-Disposition': `attachment; filename="${rec.id}.html"`
+            });
+            return res.end(html);
+        }
+
+        if (sub === 'markers' && method === 'POST') {
+            try {
+                const body = await readJsonBody(req);
+                const timestampSec = Math.max(0, Number(body.timestampSec) || 0);
+                const label = String(body.label || '').trim();
+                if (!label) return sendJson(res, 400, { error: 'Marker label is required' });
+                const created = db.addRecordingMarker(recId, {
+                    timestampSec,
+                    timestampStr: formatTimestamp(timestampSec),
+                    label,
+                    markedBy: String(body.markedBy || 'Web Panel').slice(0, 64)
+                });
+                if (!created) return sendJson(res, 404, { error: 'Recording not found' });
+                return sendJson(res, 201, created);
+            } catch (err) {
+                return sendJson(res, 400, { error: err.message });
+            }
+        }
+
+        if (sub === 'markers' && subId && method === 'DELETE') {
+            const ok = db.deleteRecordingMarker(recId, Number(subId));
+            return sendJson(res, ok ? 200 : 404, ok ? { ok: true } : { error: 'Marker not found' });
+        }
+    }
+
+    // ---- Per-Guild Routes: /api/guilds/:guildId/... ----
+    const guildMatch = pathname.match(/^\/api\/guilds\/([^/]+)\/(.+)$/);
+    if (guildMatch) {
+        const guildId = decodeURIComponent(guildMatch[1]);
+        const rest = guildMatch[2];
+        const guild = client?.guilds?.cache?.get(guildId) || null;
+
+        // Channels list for dropdowns
+        if (rest === 'channels' && method === 'GET') {
+            if (!guild) return sendJson(res, 200, { voice: [], text: [], categories: [] });
+
+            const voice = [];
+            const text = [];
+            const categories = [];
+
+            for (const [, ch] of guild.channels.cache) {
+                if (ch.type === ChannelType.GuildVoice) {
+                    voice.push({ id: ch.id, name: ch.name, parentId: ch.parentId, parentName: ch.parent?.name || null });
+                } else if ([ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.PublicThread, ChannelType.PrivateThread].includes(ch.type)) {
+                    text.push({ id: ch.id, name: ch.name, isThread: ch.isThread(), parentId: ch.parentId });
+                } else if (ch.type === ChannelType.GuildCategory) {
+                    categories.push({ id: ch.id, name: ch.name });
+                }
+            }
+
+            return sendJson(res, 200, {
+                voice: voice.sort((a, b) => a.name.localeCompare(b.name)),
+                text: text.sort((a, b) => a.name.localeCompare(b.name)),
+                categories: categories.sort((a, b) => a.name.localeCompare(b.name))
+            });
+        }
+
+        // Guild config GET
+        if (rest === 'config' && method === 'GET') {
+            const cfg = db.loadGuildConfig(guildId);
+            const blacklist = [];
+            const rl = client?.channelManager?.rateLimiter;
+            if (rl?.blacklist) {
+                const prefix = `${guildId}:`;
+                for (const [k, exp] of rl.blacklist) {
+                    if (k.startsWith(prefix) && exp > Date.now()) {
+                        blacklist.push({ userId: k.slice(prefix.length), expiresAt: exp });
+                    }
+                }
+            }
+            return sendJson(res, 200, { ...cfg, blacklist, s3Configured: isS3Configured() });
+        }
+
+        // Guild config PUT
+        if (rest === 'config' && method === 'PUT') {
+            try {
+                const body = await readJsonBody(req);
+                const current = db.loadGuildConfig(guildId);
+
+                if (body.language !== undefined) {
+                    if (body.language && !SUPPORTED_LOCALES.includes(body.language)) {
+                        return sendJson(res, 400, { error: 'Unsupported language code' });
+                    }
+                    current.language = body.language || null;
+                }
+
+                if (body.recording !== undefined) {
+                    if (body.recording === null || !body.recording.voiceChannelId) {
+                        current.recording = null;
+                    } else {
+                        current.recording = {
+                            voiceChannelId: String(body.recording.voiceChannelId),
+                            channelId: body.recording.channelId ? String(body.recording.channelId) : null,
+                            threadId: body.recording.threadId ? String(body.recording.threadId) : null
+                        };
+                    }
+                }
+
+                if (body.recordingStorage !== undefined) {
+                    const validModes = ['catbox', 's3', 's3-local', 'discord', 'local', 'both'];
+                    const mode = validModes.includes(body.recordingStorage.mode) ? body.recordingStorage.mode : 'catbox';
+                    if ((mode === 's3' || mode === 's3-local') && !isS3Configured()) {
+                        return sendJson(res, 400, { error: 'S3 storage env vars are not configured on the server' });
+                    }
+                    const folder = body.recordingStorage.folder ? sanitizeFolderName(body.recordingStorage.folder) : null;
+                    current.recordingStorage = { mode, folder };
+                }
+
+                if (body.settings && typeof body.settings === 'object') {
+                    const s = body.settings;
+                    current.settings = {
+                        ...current.settings,
+                        ...(s.officeNameFormat ? { officeNameFormat: String(s.officeNameFormat).slice(0, 80) } : {}),
+                        ...(s.officeUserLimit !== undefined ? { officeUserLimit: Math.min(99, Math.max(0, Number(s.officeUserLimit) || 0)) } : {}),
+                        ...(s.officeDeleteDelayMs !== undefined ? { officeDeleteDelayMs: Math.min(60000, Math.max(1000, Number(s.officeDeleteDelayMs) || 5000)) } : {}),
+                        ...(s.skeletonMinAvailable !== undefined ? { skeletonMinAvailable: Math.min(5, Math.max(1, Number(s.skeletonMinAvailable) || 1)) } : {}),
+                        ...(s.skeletonMaxPerTemplate !== undefined ? { skeletonMaxPerTemplate: Math.min(30, Math.max(1, Number(s.skeletonMaxPerTemplate) || 10)) } : {}),
+                        ...(s.skeletonDeleteDelayMs !== undefined ? { skeletonDeleteDelayMs: Math.min(60000, Math.max(1000, Number(s.skeletonDeleteDelayMs) || 3000)) } : {}),
+                        ...(s.rateMaxPerMin !== undefined ? { rateMaxPerMin: Math.min(60, Math.max(1, Number(s.rateMaxPerMin) || 10)) } : {}),
+                        ...(s.rateUserCooldownMs !== undefined ? { rateUserCooldownMs: Math.min(120000, Math.max(1000, Number(s.rateUserCooldownMs) || 10000)) } : {}),
+                        ...(s.rateGlobalCooldownMs !== undefined ? { rateGlobalCooldownMs: Math.min(30000, Math.max(500, Number(s.rateGlobalCooldownMs) || 2000)) } : {}),
+                        ...(s.antiAbuseBlacklistMs !== undefined ? { antiAbuseBlacklistMs: Math.min(3600000, Math.max(10000, Number(s.antiAbuseBlacklistMs) || 300000)) } : {})
+                    };
+                }
+
+                db.saveGuildConfig(guildId, current);
+
+                // Apply live into bot state
+                if (client?.getGuildState) {
+                    const st = client.getGuildState(guildId);
+                    st.language = current.language;
+                    st.recordingConfig = current.recording;
+                    st.recordingStorage = current.recordingStorage;
+                    st.settings = { ...st.settings, ...current.settings };
+                }
+
+                return sendJson(res, 200, { ok: true, config: current });
+            } catch (err) {
+                return sendJson(res, 400, { error: err.message });
+            }
+        }
+
+        // Office triggers add/remove
+        if (rest === 'triggers' && method === 'POST') {
+            try {
+                const body = await readJsonBody(req);
+                if (!body.channelId) return sendJson(res, 400, { error: 'channelId is required' });
+                const fmt = body.nameFormat ? String(body.nameFormat).trim().slice(0, 80) : null;
+                if (client?.channelManager) {
+                    client.channelManager.addOfficeTrigger(String(body.channelId), guildId, fmt);
+                } else {
+                    const cfg = db.loadGuildConfig(guildId);
+                    cfg.offices.triggers = cfg.offices.triggers.filter(t => t.channelId !== String(body.channelId));
+                    cfg.offices.triggers.push({ channelId: String(body.channelId), nameFormat: fmt });
+                    db.saveGuildConfig(guildId, cfg);
+                }
+                return sendJson(res, 201, { ok: true });
+            } catch (err) {
+                return sendJson(res, 400, { error: err.message });
+            }
+        }
+
+        const delTrigger = rest.match(/^triggers\/([^/]+)$/);
+        if (delTrigger && method === 'DELETE') {
+            const channelId = decodeURIComponent(delTrigger[1]);
+            if (client?.channelManager) {
+                client.channelManager.removeOfficeTrigger(channelId, guildId);
+            } else {
+                const cfg = db.loadGuildConfig(guildId);
+                cfg.offices.triggers = cfg.offices.triggers.filter(t => t.channelId !== channelId);
+                db.saveGuildConfig(guildId, cfg);
+            }
+            return sendJson(res, 200, { ok: true });
+        }
+
+        // Skeleton templates add/remove
+        if (rest === 'templates' && method === 'POST') {
+            try {
+                const body = await readJsonBody(req);
+                if (!body.templateId) return sendJson(res, 400, { error: 'templateId is required' });
+                if (client?.channelManager) {
+                    client.channelManager.addSkeletonTemplate(String(body.templateId), guildId);
+                } else {
+                    const cfg = db.loadGuildConfig(guildId);
+                    if (!cfg.skeletons.some(s => s.templateId === String(body.templateId))) {
+                        cfg.skeletons.push({ templateId: String(body.templateId) });
+                        db.saveGuildConfig(guildId, cfg);
+                    }
+                }
+                return sendJson(res, 201, { ok: true });
+            } catch (err) {
+                return sendJson(res, 400, { error: err.message });
+            }
+        }
+
+        const delTemplate = rest.match(/^templates\/([^/]+)$/);
+        if (delTemplate && method === 'DELETE') {
+            const templateId = decodeURIComponent(delTemplate[1]);
+            if (client?.channelManager) {
+                client.channelManager.removeSkeletonTemplate(templateId, guildId);
+            } else {
+                const cfg = db.loadGuildConfig(guildId);
+                cfg.skeletons = cfg.skeletons.filter(s => s.templateId !== templateId);
+                db.saveGuildConfig(guildId, cfg);
+            }
+            return sendJson(res, 200, { ok: true });
+        }
+
+        // Blacklist unban
+        const delBl = rest.match(/^blacklist\/([^/]+)$/);
+        if (delBl && method === 'DELETE') {
+            const userId = decodeURIComponent(delBl[1]);
+            client?.channelManager?.rateLimiter?.removeFromBlacklist(userId, guildId);
+            return sendJson(res, 200, { ok: true });
+        }
+
+        // Live voice state
+        if (rest === 'live' && method === 'GET') {
+            const st = client?.getGuildState ? client.getGuildState(guildId) : null;
+            const offices = [];
+            const skeletons = [];
+
+            if (st && guild) {
+                for (const [channelId, data] of st.offices) {
+                    const ch = guild.channels.cache.get(channelId);
+                    if (!ch) continue;
+                    const { isConnectLocked, isViewHidden } = getOfficeLockState(ch);
+                    const owner = guild.members.cache.get(data.ownerId);
+                    offices.push({
+                        channelId,
+                        name: ch.name,
+                        ownerId: data.ownerId,
+                        ownerName: owner?.displayName || data.ownerId,
+                        userLimit: ch.userLimit,
+                        memberCount: ch.members.size,
+                        members: ch.members.map(m => ({ id: m.id, name: m.displayName })),
+                        isConnectLocked,
+                        isViewHidden,
+                        createdAt: data.createdAt
+                    });
+                }
+
+                for (const [channelId, data] of st.skeletons) {
+                    const ch = guild.channels.cache.get(channelId);
+                    if (!ch) continue;
+                    skeletons.push({
+                        channelId,
+                        name: ch.name,
+                        templateId: data.templateId,
+                        number: data.number,
+                        memberCount: ch.members.size,
+                        userLimit: ch.userLimit
+                    });
+                }
+            }
+
+            const vr = st?.voiceRecorder;
+            const recording = vr?.isRecording()
+                ? {
+                    active: true,
+                    paused: vr.isPaused(),
+                    channelId: vr.getActiveChannelId(),
+                    channelName: vr.activeVoiceChannelName,
+                    mode: vr.getMode(),
+                    durationStr: vr.getRecordingDuration(),
+                    elapsedSec: Math.floor(vr.getEffectiveElapsedMs() / 1000),
+                    participants: vr.getParticipants(),
+                    markers: vr.getMarkers()
+                }
+                : { active: false };
+
+            return sendJson(res, 200, { offices, skeletons, recording });
+        }
+
+        // Live office actions
+        const officeAct = rest.match(/^offices\/([^/]+)\/action$/);
+        if (officeAct && method === 'POST') {
+            if (!guild) return sendJson(res, 404, { error: 'Guild not connected' });
+            const channelId = decodeURIComponent(officeAct[1]);
+            const st = client.getGuildState(guildId);
+            const officeData = st.offices.get(channelId);
+            const channel = guild.channels.cache.get(channelId);
+            if (!officeData || !channel) return sendJson(res, 404, { error: 'Active office not found' });
+
+            try {
+                const body = await readJsonBody(req);
+                if (body.action === 'lock') {
+                    const resLock = await toggleOfficeLock(client, guildId, channel, 'connect');
+                    return sendJson(res, resLock.ok ? 200 : 400, resLock);
+                }
+                if (body.action === 'hide') {
+                    const resHide = await toggleOfficeLock(client, guildId, channel, 'view');
+                    return sendJson(res, resHide.ok ? 200 : 400, resHide);
+                }
+                if (body.action === 'rename') {
+                    const resRename = await renameOffice(client, guildId, channel, officeData, String(body.value || '').trim());
+                    return sendJson(res, resRename.ok ? 200 : 400, resRename);
+                }
+                if (body.action === 'limit') {
+                    const resLimit = await setOfficeLimit(client, guildId, channel, Math.min(99, Math.max(0, Number(body.value) || 0)));
+                    return sendJson(res, resLimit.ok ? 200 : 400, resLimit);
+                }
+                if (body.action === 'delete') {
+                    await channel.delete('Removed from Web Panel');
+                    st.offices.delete(channelId);
+                    db.logVoiceEvent(guildId, 'office_deleted', { channelId });
+                    return sendJson(res, 200, { ok: true });
+                }
+                return sendJson(res, 400, { error: 'Unknown office action' });
+            } catch (err) {
+                return sendJson(res, 500, { error: err.message });
+            }
+        }
+
+        // Live recording control (start, pause, resume, stop, mark)
+        if (rest === 'recording/control' && method === 'POST') {
+            if (!guild) return sendJson(res, 404, { error: 'Guild not connected' });
+            try {
+                const body = await readJsonBody(req);
+                const recorder = client.getVoiceRecorder(guildId);
+                const st = client.getGuildState(guildId);
+
+                if (body.action === 'start') {
+                    if (recorder.isBusy()) return sendJson(res, 409, { error: 'A recording is already active in this server' });
+                    const vc = guild.channels.cache.get(String(body.channelId || ''));
+                    if (!vc || vc.type !== ChannelType.GuildVoice) return sendJson(res, 400, { error: 'Valid voice channel required' });
+                    const logId = body.logChannelId || st.recordingConfig?.threadId || st.recordingConfig?.channelId;
+                    const ok = await recorder.startRecording(vc, { logChannelId: logId, mode: 'on-demand' });
+                    return sendJson(res, ok ? 200 : 500, { ok });
+                }
+                if (body.action === 'pause') {
+                    const r = await recorder.pauseRecording();
+                    return sendJson(res, r.ok ? 200 : 400, r);
+                }
+                if (body.action === 'resume') {
+                    const r = await recorder.resumeRecording();
+                    return sendJson(res, r.ok ? 200 : 400, r);
+                }
+                if (body.action === 'mark') {
+                    const m = recorder.addMarker({ label: body.label || '', displayName: 'Web Panel' });
+                    return sendJson(res, m ? 201 : 400, m || { error: 'No active recording' });
+                }
+                if (body.action === 'stop') {
+                    if (!recorder.isRecording()) return sendJson(res, 400, { error: 'No active recording' });
+                    const destId = recorder.targetLogChannelId || st.recordingConfig?.threadId || st.recordingConfig?.channelId;
+                    recorder.stopRecording(destId).catch(err => console.error('[WebPanel] Stop recording error:', err));
+                    return sendJson(res, 200, { ok: true });
+                }
+                return sendJson(res, 400, { error: 'Unknown recording action' });
+            } catch (err) {
+                return sendJson(res, 500, { error: err.message });
+            }
+        }
+    }
+
+    return sendJson(res, 404, { error: 'API route not found' });
+}
+
+module.exports = { handleApiRequest };

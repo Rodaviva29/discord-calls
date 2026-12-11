@@ -5,8 +5,9 @@ const { uploadToS3, isS3Configured } = require('../utils/s3Upload');
 const { isTranscriptionEnabled, isSummaryEnabled, getTranscriptionConfig, getSummaryConfig } = require('../utils/aiProvider');
 const { transcribeRecording, formatTimestamp } = require('../utils/transcriber');
 const { generateCallAnalysis, emptyAnalysis } = require('../utils/summarizer');
-const { generateHtmlReport } = require('../utils/reportGenerator');
+const { generateHtmlReport, computeSpeakerMetrics } = require('../utils/reportGenerator');
 const { getBaseRecordingsDir, getGuildRecordingsDir } = require('../utils/recordingStorage');
+const db = require('../db/database');
 const { tg, getGuildLocale } = require('../utils/i18n');
 const { setVoiceStatus } = require('../utils/officeHelpers');
 const { createWriteStream, mkdirSync, existsSync, unlinkSync, readdirSync, statSync, rmdirSync, writeFileSync } = require('fs');
@@ -265,6 +266,10 @@ class VoiceRecorder {
             );
 
             this.log(`[Recorder] Recording started (${mode}) in channel: ${channel.name}`);
+            db.logVoiceEvent(this.guildId, 'recording_started', {
+                channelId: channel.id,
+                meta: { channelName: channel.name, mode }
+            });
             this._scheduleMaxDurationTimer();
 
             this.receiver.speaking.on('start', (userId) => {
@@ -488,6 +493,8 @@ class VoiceRecorder {
 
                 const metadata = {
                     sessionId: this.sessionId,
+                    voiceChannelId,
+                    mode: this.mode || 'auto',
                     durationStr,
                     durationSec,
                     participantIds,
@@ -497,6 +504,11 @@ class VoiceRecorder {
                     pauseCount: sessionPauseCount,
                     storage
                 };
+
+                db.logVoiceEvent(this.guildId, 'recording_stopped', {
+                    channelId: voiceChannelId,
+                    meta: { sessionId: this.sessionId, durationSec, participants: participantIds.length }
+                });
 
                 postProcessingPending = await this._sendRecording(resolvedLogId, mp3Path, metadata, speakerTracks);
                 if (!postProcessingPending) {
@@ -859,9 +871,39 @@ class VoiceRecorder {
         const guildName = guild?.name || 'Discord Server';
         const locale = getGuildLocale(this.client, this.guildId);
         const dateStr = new Date().toLocaleDateString(locale === 'pt' ? 'pt-PT' : locale === 'es' ? 'es-ES' : 'en-US');
+        const recordingId = meta.sessionId || `rec_${Date.now()}`;
+        const mp3SizeBytes = existsSync(resolvedMp3) ? statSync(resolvedMp3).size : 0;
+        const attachHtml = (process.env.ATTACH_HTML_REPORT || 'true').toLowerCase() !== 'false';
+        const webPanelUrl = (process.env.WEB_PANEL_URL || '').replace(/\/+$/, '');
+        const webReportLink = webPanelUrl ? `\nWeb Panel: [View interactive report](${webPanelUrl}/#/recordings/${recordingId})` : '';
 
-        // If AI transcription isn't configured, still generate a clean HTML report if markers exist or local storage is enabled
+        // If AI transcription isn't configured, still persist to SQLite and generate HTML if requested
         if (!isTranscriptionEnabled()) {
+            const { speakers: basicSpeakers } = computeSpeakerMetrics([], participantNames);
+            db.saveRecording({
+                id: recordingId,
+                guildId: this.guildId,
+                channelId: meta.voiceChannelId || null,
+                channelName,
+                title: `${channelName} — ${dateStr}`,
+                overview: '',
+                mode: meta.mode || 'auto',
+                recordedAt,
+                durationSec,
+                durationStr,
+                sizeBytes: mp3SizeBytes,
+                pauseCount,
+                storageMode: storage?.mode || 'catbox',
+                audioUrl,
+                localMp3Path: storage?.keepLocal ? relative(getBaseRecordingsDir(), resolvedMp3) : null,
+                aiProvider: null,
+                analysis: emptyAnalysis(),
+                segments: [],
+                transcript: '',
+                speakerMetrics: basicSpeakers,
+                markers
+            });
+
             if (markers.length > 0 || storage?.keepLocal) {
                 const html = generateHtmlReport({
                     analysis: emptyAnalysis(),
@@ -883,11 +925,18 @@ class VoiceRecorder {
                     try { writeFileSync(join(sessionFolder, 'call-report.html'), html, 'utf8'); } catch {}
                 }
 
-                const htmlAttachment = new AttachmentBuilder(
-                    Buffer.from(html, 'utf8'),
-                    { name: `call-report-${Date.now()}.html` }
-                );
-                await audioMsg.channel.send({ files: [htmlAttachment] }).catch(() => {});
+                if (attachHtml) {
+                    const htmlAttachment = new AttachmentBuilder(
+                        Buffer.from(html, 'utf8'),
+                        { name: `call-report-${Date.now()}.html` }
+                    );
+                    await audioMsg.channel.send({
+                        content: webReportLink ? webReportLink.trim() : undefined,
+                        files: [htmlAttachment]
+                    }).catch(() => {});
+                } else if (webReportLink) {
+                    await audioMsg.channel.send({ content: webReportLink.trim() }).catch(() => {});
+                }
             }
             cleanupAfterProcessing();
             return;
@@ -975,6 +1024,32 @@ class VoiceRecorder {
                 providerName: summaryProviderName
             });
 
+            // Save full call intelligence record into SQLite for the Web Panel
+            const { speakers: computedSpeakers } = computeSpeakerMetrics(segments, participantNames);
+            db.saveRecording({
+                id: recordingId,
+                guildId: this.guildId,
+                channelId: meta.voiceChannelId || null,
+                channelName,
+                title: analysis?.title || `${channelName} — ${dateStr}`,
+                overview: analysis?.overview || '',
+                mode: meta.mode || 'auto',
+                recordedAt,
+                durationSec,
+                durationStr,
+                sizeBytes: mp3SizeBytes,
+                pauseCount,
+                storageMode: storage?.mode || 'catbox',
+                audioUrl,
+                localMp3Path: storage?.keepLocal ? relative(getBaseRecordingsDir(), resolvedMp3) : null,
+                aiProvider: summaryProviderName,
+                analysis,
+                segments,
+                transcript,
+                speakerMetrics: computedSpeakers,
+                markers
+            });
+
             // Persist reports locally alongside MP3 when local/both/s3-local storage is active
             if (storage?.keepLocal && existsSync(sessionFolder)) {
                 try {
@@ -1003,12 +1078,14 @@ class VoiceRecorder {
 
             const ts = Date.now();
             const attachments = [
-                new AttachmentBuilder(Buffer.from(htmlReport, 'utf8'), { name: `call-report-${ts}.html` }),
+                ...(attachHtml ? [new AttachmentBuilder(Buffer.from(htmlReport, 'utf8'), { name: `call-report-${ts}.html` })] : []),
                 new AttachmentBuilder(Buffer.from(notesContent, 'utf8'), { name: `meeting-notes-${ts}.md` })
             ];
 
-            if (summary) {
-                const summaryChunks = chunkText(summary, DISCORD_MSG_LIMIT);
+            const summaryText = summary ? `${summary}${webReportLink}` : webReportLink.trim();
+
+            if (summaryText) {
+                const summaryChunks = chunkText(summaryText, DISCORD_MSG_LIMIT);
                 for (let i = 0; i < summaryChunks.length; i++) {
                     const isLast = i === summaryChunks.length - 1;
                     await targetChannel.send({

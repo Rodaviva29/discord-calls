@@ -7,3 +7,4 @@ node_modules/
 src/config/channels.json
 src/config/guilds/*.json
 recordings/
+data/

@@ -4,6 +4,7 @@ const { Client, GatewayIntentBits, Collection } = require('discord.js');
 const { loadEvents } = require('./handlers/eventHandler');
 const { loadCommands } = require('./handlers/commandHandler');
 const VoiceRecorder = require('./managers/VoiceRecorder');
+const config = require('./config/bot');
 
 const client = new Client({
     intents: [
@@ -32,6 +33,18 @@ client.getGuildState = function (guildId) {
             templates: new Map(),      // templateChannelId -> { templateId, activeChannels: Set }
             recordingConfig: null,     // { voiceChannelId, channelId, threadId }
             recordingStorage: { mode: 'catbox', folder: null },
+            settings: {
+                officeNameFormat: config.offices.channelNameFormat,
+                officeUserLimit: config.offices.userLimit,
+                officeDeleteDelayMs: config.offices.deleteDelayMs,
+                skeletonMinAvailable: config.skeleton.minAvailableChannels,
+                skeletonMaxPerTemplate: config.skeleton.maxChannelsPerTemplate,
+                skeletonDeleteDelayMs: config.skeleton.deleteDelayMs,
+                rateMaxPerMin: config.rateLimit.maxChannelCreationsPerMinute,
+                rateUserCooldownMs: config.rateLimit.userCooldownMs,
+                rateGlobalCooldownMs: config.rateLimit.globalCooldownMs,
+                antiAbuseBlacklistMs: config.antiAbuse.blacklistDurationMs
+            },
             voiceRecorder: null,
             pendingUploads: new Map()
         };
@@ -101,6 +114,9 @@ async function gracefulShutdown(signal) {
     } catch (error) {
         console.error('[Shutdown] Error during cleanup:', error);
     } finally {
+        if (client.webServer) {
+            try { client.webServer.close(); } catch {}
+        }
         client.destroy();
         process.exit(0);
     }

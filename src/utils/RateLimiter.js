@@ -11,12 +11,23 @@ class RateLimiter {
         return guildId ? `${guildId}:${userId}` : userId;
     }
 
+    _getGuildLimits(guildId) {
+        const s = guildId ? this.client?.guildState?.get(guildId)?.settings : null;
+        return {
+            globalCooldownMs: s?.rateGlobalCooldownMs ?? config.rateLimit.globalCooldownMs,
+            userCooldownMs: s?.rateUserCooldownMs ?? config.rateLimit.userCooldownMs,
+            maxPerMin: s?.rateMaxPerMin ?? config.rateLimit.maxChannelCreationsPerMinute,
+            blacklistDurationMs: s?.antiAbuseBlacklistMs ?? config.antiAbuse.blacklistDurationMs
+        };
+    }
+
     /**
      * Check whether a user is allowed to create a channel
      */
     canCreateChannel(userId, guildId = null) {
         const now = Date.now();
         const key = this._userKey(guildId, userId);
+        const limits = this._getGuildLimits(guildId);
 
         if (this.isBlacklisted(userId, guildId)) {
             return false;
@@ -24,14 +35,14 @@ class RateLimiter {
 
         // Per-guild cooldown (protects against Discord API rate limits without blocking other guilds)
         const guildLastAction = this.lastGlobalAction.get(guildId || 'global') || 0;
-        if (now - guildLastAction < config.rateLimit.globalCooldownMs) {
+        if (now - guildLastAction < limits.globalCooldownMs) {
             return false;
         }
 
         // Per-user cooldown
         const userData = this.client.rateLimits.userActions.get(key);
         if (userData) {
-            if (now - userData.lastAction < config.rateLimit.userCooldownMs) {
+            if (now - userData.lastAction < limits.userCooldownMs) {
                 return false;
             }
 
@@ -46,7 +57,7 @@ class RateLimiter {
         const recentCreations = [...this.client.rateLimits.channelCreations.entries()]
             .filter(([k, timestamp]) => (!prefix || k.startsWith(prefix)) && (now - timestamp < 60000)).length;
 
-        if (recentCreations >= config.rateLimit.maxChannelCreationsPerMinute) {
+        if (recentCreations >= limits.maxPerMin) {
             console.log(`Rate limit reached for channel creations${guildId ? ` in guild ${guildId}` : ''}`);
             return false;
         }
@@ -61,6 +72,7 @@ class RateLimiter {
     getTimeUntilCanCreate(userId, guildId = null) {
         const now = Date.now();
         const key = this._userKey(guildId, userId);
+        const limits = this._getGuildLimits(guildId);
 
         if (this.isBlacklisted(userId, guildId)) {
             return this.getBlacklistTimeRemaining(userId, guildId);
@@ -69,14 +81,14 @@ class RateLimiter {
         let maxWait = 0;
 
         const guildLastAction = this.lastGlobalAction.get(guildId || 'global') || 0;
-        const globalWait = config.rateLimit.globalCooldownMs - (now - guildLastAction);
+        const globalWait = limits.globalCooldownMs - (now - guildLastAction);
         if (globalWait > 0) {
             maxWait = Math.max(maxWait, globalWait);
         }
 
         const userData = this.client.rateLimits.userActions.get(key);
         if (userData) {
-            const userWait = config.rateLimit.userCooldownMs - (now - userData.lastAction);
+            const userWait = limits.userCooldownMs - (now - userData.lastAction);
             if (userWait > 0) {
                 maxWait = Math.max(maxWait, userWait);
             }
@@ -116,7 +128,8 @@ class RateLimiter {
 
     addToBlacklist(userId, guildId = null) {
         const key = this._userKey(guildId, userId);
-        const expiration = Date.now() + config.antiAbuse.blacklistDurationMs;
+        const { blacklistDurationMs } = this._getGuildLimits(guildId);
+        const expiration = Date.now() + blacklistDurationMs;
         this.blacklist.set(key, expiration);
         console.log(`User ${userId} temporarily blacklisted for abuse${guildId ? ` in guild ${guildId}` : ''}`);
     }

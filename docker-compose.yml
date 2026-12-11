@@ -7,10 +7,14 @@ services:
     restart: unless-stopped
     env_file:
       - .env
+    ports:
+      - "${WEB_PANEL_PORT:-3000}:3000"
     volumes:
       - recordings:/app/recordings
+      - db_data:/app/data
       - guilds:/app/src/config/guilds
 
 volumes:
   recordings:
+  db_data:
   guilds:

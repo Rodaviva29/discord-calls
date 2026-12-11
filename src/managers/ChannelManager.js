@@ -2,6 +2,7 @@ const { ChannelType, PermissionFlagsBits } = require('discord.js');
 const config = require('../config/bot');
 const RateLimiter = require('../utils/RateLimiter');
 const DataStore = require('../utils/DataStore');
+const db = require('../db/database');
 const { tg } = require('../utils/i18n');
 const { setVoiceStatus } = require('../utils/officeHelpers');
 
@@ -49,6 +50,12 @@ class ChannelManager {
 
         if (savedData.language) {
             state.language = savedData.language;
+        }
+        if (savedData.settings) {
+            state.settings = { ...state.settings, ...savedData.settings };
+        }
+        if (savedData.recordingStorage) {
+            state.recordingStorage = savedData.recordingStorage;
         }
 
         state.officeTriggers.clear();
@@ -363,7 +370,9 @@ class ChannelManager {
         if (member.voice?.channelId !== triggerConfig.channelId) return;
 
         try {
-            const nameFormat = triggerConfig.nameFormat || config.offices.channelNameFormat;
+            const nameFormat = triggerConfig.nameFormat
+                || state.settings?.officeNameFormat
+                || config.offices.channelNameFormat;
             const channelName = nameFormat.replace('{username}', member.displayName).slice(0, 100);
 
             const triggerChannel = voiceState.guild.channels.cache.get(triggerConfig.channelId);
@@ -437,6 +446,7 @@ class ChannelManager {
 
             await member.voice.setChannel(newChannel);
             this.rateLimiter.recordAction(member.id, 'channelCreate', guildId);
+            db.logVoiceEvent(guildId, 'office_created', { userId: member.id, channelId: newChannel.id });
 
             this.log(`Office created for ${member.user.tag} in guild ${guildId}`);
         } catch (error) {
@@ -460,12 +470,14 @@ class ChannelManager {
         }
 
         if (config.offices.deleteWhenEmpty) {
+            const deleteDelay = state.settings?.officeDeleteDelayMs ?? config.offices.deleteDelayMs;
             const timeout = setTimeout(async () => {
                 try {
                     const currentChannel = voiceState.guild.channels.cache.get(channel.id);
                     if (currentChannel && currentChannel.members.size === 0) {
                         await currentChannel.delete('Empty personal office');
                         state.offices.delete(channel.id);
+                        db.logVoiceEvent(voiceState.guild.id, 'office_deleted', { channelId: channel.id });
                         this.log(`Office deleted: ${channel.name}`);
                     }
                 } catch (error) {
@@ -474,7 +486,7 @@ class ChannelManager {
                     }
                 }
                 this.pendingDeletions.delete(channel.id);
-            }, config.offices.deleteDelayMs);
+            }, deleteDelay);
 
             this.pendingDeletions.set(channel.id, timeout);
         }
@@ -574,7 +586,8 @@ class ChannelManager {
         const baseName = this.extractBaseName(templateChannel.name);
         const nextNumber = (templateData.activeChannels?.size || 0) + 2;
 
-        if (nextNumber > config.skeleton.maxChannelsPerTemplate + 1) {
+        const maxPerTemplate = this.getState(guild.id).settings?.skeletonMaxPerTemplate ?? config.skeleton.maxChannelsPerTemplate;
+        if (nextNumber > maxPerTemplate + 1) {
             this.creatingChannels.delete(templateData.templateId);
             return null;
         }
@@ -627,6 +640,7 @@ class ChannelManager {
                 createdAt: Date.now()
             });
 
+            db.logVoiceEvent(guild.id, 'skeleton_created', { channelId: newChannel.id, meta: { templateId: templateData.templateId } });
             this.log(`Skeleton channel created: ${channelName}`);
             return newChannel;
 
@@ -663,7 +677,8 @@ class ChannelManager {
         const emptyGeneratedChannels = channels.filter(c => c.channel.members.size === 0);
         const totalEmpty = emptyGeneratedChannels.length + (templateIsEmpty ? 1 : 0);
 
-        let toDelete = totalEmpty - config.skeleton.minAvailableChannels;
+        const minAvailable = state.settings?.skeletonMinAvailable ?? config.skeleton.minAvailableChannels;
+        let toDelete = totalEmpty - minAvailable;
 
         for (const { channel, id } of channels) {
             if (toDelete <= 0) break;

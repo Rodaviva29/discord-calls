@@ -5,6 +5,7 @@ node_modules
 .env
 *.log
 recordings
+data
 src/config/guilds/*.json
 src/config/channels.json
 README.md
