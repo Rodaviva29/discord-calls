@@ -17,7 +17,11 @@
     bmSearch: '',
     bmPinnedOnly: false,
     logCategory: '',
-    logSearch: ''
+    logSearch: '',
+    chatMessages: [],
+    chatRecordingId: '',
+    chatPendingQuestion: '',
+    hasMountedRoute: false
   };
 
   let livePollTimer = null;
@@ -72,13 +76,16 @@
     }
   }
 
-  let toastTimer = null;
-  function showToast(msg) {
-    const el = $('toast');
-    el.textContent = msg;
-    el.classList.remove('hidden');
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add('hidden'), 2800);
+  function showToast(msg, opts = {}) {
+    const text = String(msg || '');
+    let inferredType = opts.type;
+    if (!inferredType) {
+      if (/^(error|failed|unable|could not|invalid)/i.test(text)) inferredType = 'error';
+      else if (/(removed|deleted|unban|muted|warning|not found)/i.test(text)) inferredType = 'warning';
+      else if (/(saved|added|created|updated|exported|enabled|started|resumed|copied|pinned)/i.test(text)) inferredType = 'success';
+      else inferredType = 'info';
+    }
+    return UI.toast(text, { ...opts, type: inferredType });
   }
 
   async function api(path, opts = {}) {
@@ -146,7 +153,7 @@
       }
       state.route = 'recording-detail';
       state.selectedRecordingId = nextId;
-    } else if (['overview', 'recordings', 'knowledge', 'bookmarks', 'live', 'logs', 'settings'].includes(parts[0])) {
+    } else if (['overview', 'recordings', 'chat', 'knowledge', 'bookmarks', 'live', 'logs', 'settings'].includes(parts[0])) {
       state.route = parts[0];
       state.selectedRecordingId = null;
     } else {
@@ -174,11 +181,12 @@
     }
   }
 
-  function highlightNav() {
+  function highlightNav(instant = false) {
     const active = state.route === 'recording-detail' ? 'recordings' : state.route;
     document.querySelectorAll('.nav-item').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.route === active);
     });
+    requestAnimationFrame(() => UI.syncNavSlider(instant));
   }
 
   async function loadBootstrap() {
@@ -2814,14 +2822,465 @@
     });
   }
 
+  // ---- View: Grounded Call-Audio Chat (/chat) ----
+  function renderChatMarkdown(raw) {
+    return esc(raw || '')
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/`([^`]+)`/g, '<code class="mono" style="background:var(--surface);padding:1px 5px;border-radius:4px;font-size:12px">$1</code>');
+  }
+
+  async function renderChat() {
+    const gid = state.selectedGuildId;
+    const recData = await api(`/api/recordings?${gid ? `guildId=${encodeURIComponent(gid)}&` : ''}limit=50`);
+    const recordings = recData.items || [];
+
+    if (state.chatRecordingId && !recordings.some(r => r.id === state.chatRecordingId)) {
+      state.chatRecordingId = '';
+    }
+
+    const latestTitle = recordings[0]?.title || '';
+    const suggestions = recordings.length > 0
+      ? [
+          'What decisions were made in the recorded calls?',
+          'Summarize what was discussed in the latest recording',
+          'Which bookmarks were saved across recordings?',
+          'Who spoke in the recorded calls?',
+          'What is the capital of France?'
+        ]
+      : [];
+
+    $('viewRoot').innerHTML = `
+      <div class="page-head">
+        <div>
+          <h1 class="head-with-icon">${UI.icon('message', { size: 26 })}<span>Ask calls</span></h1>
+          <div class="page-sub">Chat strictly grounded in recorded call audio transcripts, bookmarks, and decisions — refuses anything outside the recordings</div>
+        </div>
+        <div class="row-gap">
+          <span class="chat-guard-pill">
+            ${UI.icon('lock', { size: 14 })}
+            <span>Recorded audio only</span>
+          </span>
+        </div>
+      </div>
+
+      <section class="chat-shell">
+        <div class="chat-topbar">
+          <div class="row-gap" style="flex:1;min-width:220px">
+            <span class="muted" style="font-size:12px">Scope:</span>
+            <div style="width:min(340px, 100%)">
+              <select id="chatScopeSelect" class="select">
+                <option value="" ${state.chatRecordingId === '' ? 'selected' : ''}>All recorded calls (${recordings.length})</option>
+                ${recordings.map(r => `<option value="${esc(r.id)}" ${state.chatRecordingId === r.id ? 'selected' : ''}>${esc(r.title)} (${esc(r.duration_str)})</option>`).join('')}
+              </select>
+            </div>
+          </div>
+          <div class="row-gap">
+            <span class="tag mono">/ask in Discord</span>
+            <button type="button" class="btn btn-secondary btn-sm" id="clearChatBtn">${UI.icon('trash', { size: 15 })}<span>Clear chat</span></button>
+          </div>
+        </div>
+
+        <div id="chatMessages" class="chat-messages"></div>
+
+        <form id="chatForm" class="chat-composer">
+          <textarea id="chatInput" class="chat-input" rows="1" placeholder="${recordings.length > 0 ? 'Ask something discussed, decided, or bookmarked in the recorded calls…' : 'No recorded calls indexed yet…'}" ${recordings.length === 0 ? 'disabled' : ''}></textarea>
+          <button type="submit" id="chatSendBtn" class="btn btn-primary" ${recordings.length === 0 ? 'disabled' : ''}>
+            ${UI.icon('send', { size: 16 })}
+            <span>Ask</span>
+          </button>
+        </form>
+      </section>
+    `;
+
+    UI.enhanceSelects($('viewRoot'));
+    const msgHost = $('chatMessages');
+    const inputEl = $('chatInput');
+    const sendBtn = $('chatSendBtn');
+
+    function paintMessages(isLoading = false) {
+      if (state.chatMessages.length === 0 && !isLoading) {
+        msgHost.innerHTML = `
+          <div class="chat-welcome">
+            ${UI.icon('headphones', { size: 34 })}
+            <h2>Ask your recorded calls</h2>
+            <p>${recordings.length > 0
+              ? `Searching strictly across ${recordings.length} recorded call(s)${latestTitle ? ` (latest: “${esc(latestTitle)}”)` : ''}. Questions unrelated to recorded audio are automatically refused.`
+              : 'Record a voice call first — once transcribed and stored, you can ask questions strictly based on those recordings.'}</p>
+            ${suggestions.length > 0 ? `
+              <div class="chat-suggestions">
+                ${suggestions.map(s => `<button type="button" class="chat-sug-btn" data-chat-sug="${esc(s)}">${esc(s)}</button>`).join('')}
+              </div>` : ''}
+          </div>
+        `;
+        msgHost.querySelectorAll('[data-chat-sug]').forEach(btn => {
+          btn.onclick = () => submitQuestion(btn.dataset.chatSug);
+        });
+        return;
+      }
+
+      const html = state.chatMessages.map(m => {
+        if (m.role === 'user') {
+          return `<div class="chat-msg user"><div class="chat-bubble">${esc(m.content)}</div></div>`;
+        }
+        const citesHtml = (m.citations || []).length > 0
+          ? `<div class="chat-citations">
+              ${m.citations.map(c => `
+                <button type="button" class="chat-cite-chip" data-cite-rec="${esc(c.recordingId)}" data-cite-sec="${c.timestampSec || 0}" title="${esc(c.quote || '')}">
+                  ${UI.icon('clock', { size: 13 })}
+                  <span>${esc(c.recordingTitle)}</span>
+                  <span class="mono">${esc(c.timestampStr)}</span>
+                  ${c.speaker ? `<span class="muted">· ${esc(c.speaker)}</span>` : ''}
+                </button>
+              `).join('')}
+            </div>`
+          : '';
+        return `
+          <div class="chat-msg assistant ${m.refusal ? 'refusal' : ''}">
+            <div class="chat-bubble">${renderChatMarkdown(m.content)}</div>
+            ${citesHtml}
+            <div class="chat-meta">${m.refusal ? 'Guardrail refusal · Not found in recorded audio' : `Grounded in ${m.recordingsSearched || 0} call(s)`}${m.provider ? ` · ${esc(m.provider)}` : ''}</div>
+          </div>
+        `;
+      }).join('');
+
+      const loadingHtml = isLoading
+        ? `<div class="chat-msg assistant"><div class="chat-bubble"><div class="chat-typing"><span></span><span></span><span></span></div></div></div>`
+        : '';
+
+      msgHost.innerHTML = html + loadingHtml;
+      msgHost.querySelectorAll('[data-cite-rec]').forEach(btn => {
+        btn.onclick = () => navigate('recording-detail', btn.dataset.citeRec, { t: btn.dataset.citeSec });
+      });
+      msgHost.scrollTop = msgHost.scrollHeight;
+    }
+
+    let sending = false;
+    async function submitQuestion(rawText) {
+      const q = String(rawText || '').trim();
+      if (!q || sending || recordings.length === 0) return;
+      sending = true;
+      sendBtn.disabled = true;
+      inputEl.value = '';
+      inputEl.style.height = 'auto';
+
+      const history = state.chatMessages.slice(-6).map(m => ({ role: m.role, content: m.content }));
+      state.chatMessages.push({ role: 'user', content: q });
+      paintMessages(true);
+
+      try {
+        const res = await api('/api/chat/ask', {
+          method: 'POST',
+          body: {
+            guildId: state.selectedGuildId || undefined,
+            recordingId: state.chatRecordingId || undefined,
+            question: q,
+            history
+          }
+        });
+        state.chatMessages.push({
+          role: 'assistant',
+          content: res.answer,
+          refusal: Boolean(res.groundedOnlyRefusal || !res.answered),
+          citations: res.citations || [],
+          recordingsSearched: res.recordingsSearched || 0,
+          provider: res.provider || ''
+        });
+      } catch (err) {
+        state.chatMessages.push({
+          role: 'assistant',
+          content: `Could not query recordings: ${err.message}`,
+          refusal: true,
+          citations: [],
+          recordingsSearched: 0
+        });
+        showToast(err.message, { type: 'error' });
+      } finally {
+        sending = false;
+        sendBtn.disabled = false;
+        paintMessages(false);
+        inputEl.focus();
+      }
+    }
+
+    $('chatScopeSelect').onchange = (e) => {
+      state.chatRecordingId = e.target.value;
+      showToast(state.chatRecordingId ? 'Scoped chat to selected recording' : 'Scoped chat to all recorded calls', { type: 'info' });
+    };
+
+    $('clearChatBtn').onclick = () => {
+      state.chatMessages = [];
+      paintMessages(false);
+      showToast('Chat cleared', { type: 'info' });
+    };
+
+    $('chatForm').onsubmit = (e) => {
+      e.preventDefault();
+      submitQuestion(inputEl.value);
+    };
+
+    inputEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        submitQuestion(inputEl.value);
+      }
+    });
+    inputEl.addEventListener('input', () => {
+      inputEl.style.height = 'auto';
+      inputEl.style.height = `${Math.min(140, inputEl.scrollHeight)}px`;
+    });
+
+    paintMessages(false);
+
+    if (state.chatPendingQuestion) {
+      const pending = state.chatPendingQuestion;
+      state.chatPendingQuestion = '';
+      submitQuestion(pending);
+    }
+  }
+
+  // ---- Command K Palette (Ctrl+K / Cmd+K) ----
+  function initCommandPalette() {
+    const overlay = $('cmdkOverlay');
+    const input = $('cmdkInput');
+    const list = $('cmdkList');
+    const trigger = $('cmdkTrigger');
+    const hint = $('cmdkShortcutHint');
+    if (!overlay || !input || !list) return;
+
+    const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+    if (hint) hint.textContent = isMac ? '⌘K' : 'Ctrl K';
+
+    let isOpen = false;
+    let activeIndex = 0;
+    let cachedRecs = [];
+    let cachedBms = [];
+    let lastFetchGuild = '__none__';
+    let flatItems = [];
+
+    async function refreshCache() {
+      const gid = state.selectedGuildId || '';
+      if (lastFetchGuild === gid && cachedRecs.length > 0) return;
+      lastFetchGuild = gid;
+      const qs = gid ? `guildId=${encodeURIComponent(gid)}&` : '';
+      const [recs, bms] = await Promise.all([
+        api(`/api/recordings?${qs}limit=25`).catch(() => ({ items: [] })),
+        api(`/api/bookmarks?${qs}limit=20`).catch(() => ({ items: [] }))
+      ]);
+      cachedRecs = recs.items || [];
+      cachedBms = bms.items || [];
+    }
+
+    function buildGroups(query) {
+      const q = (query || '').trim().toLowerCase();
+      const match = (str) => !q || String(str || '').toLowerCase().includes(q);
+
+      const navItems = [
+        { id: 'nav:overview', title: 'Overview', sub: 'Dashboard & analytics', icon: 'home', run: () => navigate('overview') },
+        { id: 'nav:recordings', title: 'Recordings', sub: 'Search calls & transcripts', icon: 'headphones', run: () => navigate('recordings') },
+        { id: 'nav:chat', title: 'Ask calls', sub: 'Chat grounded in recorded audio', icon: 'message', run: () => navigate('chat') },
+        { id: 'nav:knowledge', title: 'Knowledge graph', sub: 'Speakers, topics & decisions', icon: 'globe', run: () => navigate('knowledge') },
+        { id: 'nav:bookmarks', title: 'Bookmarks & notes', sub: 'Saved call moments', icon: 'bookmark', run: () => navigate('bookmarks') },
+        { id: 'nav:live', title: 'Live voice', sub: 'Active recordings & rooms', icon: 'headset', run: () => navigate('live') },
+        { id: 'nav:logs', title: 'Audit logs & rate limits', sub: 'Anti-abuse & audit trail', icon: 'receipt', run: () => navigate('logs') },
+        { id: 'nav:settings', title: 'Settings', sub: 'Server & storage config', icon: 'settings', run: () => navigate('settings') }
+      ].filter(it => match(`${it.title} ${it.sub}`));
+
+      const recItems = cachedRecs
+        .filter(r => match(`${r.title} ${r.channel_name} ${r.overview}`))
+        .slice(0, 6)
+        .map(r => ({
+          id: `rec:${r.id}`,
+          title: r.title,
+          sub: `#${r.channel_name || 'Voice'} · ${r.duration_str}`,
+          icon: 'headphones',
+          run: () => navigate('recording-detail', r.id)
+        }));
+
+      const bmItems = cachedBms
+        .filter(b => match(`${b.label} ${b.note} ${b.recording_title}`))
+        .slice(0, 5)
+        .map(b => ({
+          id: `bm:${b.id}`,
+          title: b.label,
+          sub: `${b.recording_title} · ${b.timestamp_str}`,
+          icon: 'pin',
+          run: () => navigate('recording-detail', b.recording_id, { t: b.timestamp_sec })
+        }));
+
+      const actionItems = [
+        ...(q.length >= 2 ? [{
+          id: 'act:ask',
+          title: `Ask calls: "${query.trim()}"`,
+          sub: 'Answer strictly from recordings',
+          icon: 'message',
+          run: () => {
+            state.chatPendingQuestion = query.trim();
+            navigate('chat');
+          }
+        }] : []),
+        {
+          id: 'act:theme',
+          title: 'Toggle light / dark theme',
+          sub: 'Appearance',
+          icon: 'weather-moon',
+          run: () => $('themeToggle')?.click()
+        },
+        {
+          id: 'act:sound',
+          title: UI.isSoundEnabled() ? 'Mute icon sounds' : 'Enable icon sounds',
+          sub: 'Interface audio',
+          icon: 'bell',
+          run: () => $('soundToggle')?.click()
+        },
+        {
+          id: 'act:refresh',
+          title: 'Refresh current view',
+          sub: 'Reload data from server',
+          icon: 'reset',
+          run: () => {
+            renderCurrentRoute();
+            showToast('View refreshed', { type: 'info' });
+          }
+        }
+      ].filter(it => it.id === 'act:ask' || match(`${it.title} ${it.sub}`));
+
+      const groups = [];
+      if (q.length >= 2 && actionItems[0]?.id === 'act:ask') {
+        groups.push({ label: 'Ask recorded calls', items: [actionItems.shift()] });
+      }
+      if (navItems.length) groups.push({ label: 'Navigation', items: navItems });
+      if (recItems.length) groups.push({ label: 'Recordings', items: recItems });
+      if (bmItems.length) groups.push({ label: 'Bookmarks', items: bmItems });
+      if (actionItems.length) groups.push({ label: 'Actions', items: actionItems });
+      return groups;
+    }
+
+    function renderPalette() {
+      const groups = buildGroups(input.value);
+      flatItems = [];
+      if (groups.length === 0) {
+        list.innerHTML = '<div class="cmdk-empty">No matching commands, recordings, or bookmarks.</div>';
+        return;
+      }
+      const html = groups.map(g => {
+        const rows = g.items.map(item => {
+          const idx = flatItems.length;
+          flatItems.push(item);
+          return `
+            <button type="button" class="cmdk-item ${idx === activeIndex ? 'active' : ''}" data-cmdk-idx="${idx}" role="option" aria-selected="${idx === activeIndex}">
+              <span class="cmdk-item-left">
+                ${UI.icon(item.icon, { size: 16 })}
+                <span class="cmdk-item-title">${esc(item.title)}</span>
+              </span>
+              <span class="cmdk-item-sub">${esc(item.sub)}</span>
+            </button>
+          `;
+        }).join('');
+        return `<div class="cmdk-group-title">${esc(g.label)}</div>${rows}`;
+      }).join('');
+
+      list.innerHTML = html;
+      if (activeIndex >= flatItems.length) activeIndex = Math.max(0, flatItems.length - 1);
+
+      list.querySelectorAll('[data-cmdk-idx]').forEach(btn => {
+        btn.onmouseenter = () => {
+          activeIndex = Number(btn.dataset.cmdkIdx);
+          list.querySelectorAll('.cmdk-item').forEach((el, i) => el.classList.toggle('active', i === activeIndex));
+        };
+        btn.onclick = () => runSelected(Number(btn.dataset.cmdkIdx));
+      });
+    }
+
+    function runSelected(idx) {
+      const item = flatItems[idx];
+      if (!item) return;
+      closePalette();
+      item.run();
+    }
+
+    async function openPalette() {
+      if ($('appShell')?.classList.contains('hidden')) return;
+      isOpen = true;
+      activeIndex = 0;
+      input.value = '';
+      overlay.classList.remove('hidden');
+      renderPalette();
+      input.focus();
+      await refreshCache();
+      if (isOpen) renderPalette();
+    }
+
+    function closePalette() {
+      isOpen = false;
+      overlay.classList.add('hidden');
+    }
+
+    trigger?.addEventListener('click', openPalette);
+    overlay.addEventListener('click', (e) => {
+      if (e.target === overlay) closePalette();
+    });
+    input.addEventListener('input', () => {
+      activeIndex = 0;
+      renderPalette();
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (flatItems.length) {
+          activeIndex = (activeIndex + 1) % flatItems.length;
+          renderPalette();
+          list.querySelector('.cmdk-item.active')?.scrollIntoView({ block: 'nearest' });
+        }
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (flatItems.length) {
+          activeIndex = (activeIndex - 1 + flatItems.length) % flatItems.length;
+          renderPalette();
+          list.querySelector('.cmdk-item.active')?.scrollIntoView({ block: 'nearest' });
+        }
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        runSelected(activeIndex);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        closePalette();
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (isOpen) closePalette();
+        else openPalette();
+      } else if (e.key === 'Escape' && isOpen) {
+        closePalette();
+      }
+    });
+  }
+
+  let routeRenderToken = 0;
   async function renderCurrentRoute() {
+    const token = ++routeRenderToken;
     stopLivePolling();
+    const prevRoute = state.route;
+    const prevRecId = state.selectedRecordingId;
     parseHash();
-    highlightNav();
+    const isRouteSwitch = state.hasMountedRoute && (prevRoute !== state.route || prevRecId !== state.selectedRecordingId);
+    highlightNav(!state.hasMountedRoute);
+
+    const root = $('viewRoot');
+    if (isRouteSwitch && root) {
+      root.classList.remove('view-entering');
+      root.classList.add('view-leaving');
+      await new Promise(r => setTimeout(r, 95));
+      if (token !== routeRenderToken) return;
+    }
+
     try {
       if (state.route === 'overview') await renderOverview();
       else if (state.route === 'recordings') await renderRecordings();
       else if (state.route === 'recording-detail') await renderRecordingDetail();
+      else if (state.route === 'chat') await renderChat();
       else if (state.route === 'knowledge') await renderKnowledge();
       else if (state.route === 'bookmarks') await renderBookmarks();
       else if (state.route === 'live') await renderLive();
@@ -2829,8 +3288,17 @@
       else if (state.route === 'settings') await renderSettings();
     } catch (err) {
       if (err.message !== 'Unauthorized') {
-        $('viewRoot').innerHTML = `<div class="empty-state">${UI.icon('bug', { size: 30 })}<div>${esc(err.message)}</div></div>`;
+        root.innerHTML = `<div class="empty-state">${UI.icon('bug', { size: 30 })}<div>${esc(err.message)}</div></div>`;
       }
+    }
+
+    if (token !== routeRenderToken) return;
+    state.hasMountedRoute = true;
+    if (root) {
+      root.classList.remove('view-leaving');
+      root.classList.remove('view-entering');
+      void root.offsetWidth;
+      root.classList.add('view-entering');
     }
   }
 
@@ -2864,6 +3332,7 @@
     };
 
     UI.mountAsciiFooter();
+    initCommandPalette();
 
     $('discordLoginBtn').onclick = async () => {
       const btn = $('discordLoginBtn');

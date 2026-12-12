@@ -12,6 +12,7 @@ const { formatAnalysisAsMarkdown } = require('../utils/summarizer');
 const { generateHtmlReport } = require('../utils/reportGenerator');
 const { getOfficeLockState, toggleOfficeLock, renameOffice, setOfficeLimit } = require('../utils/officeHelpers');
 const { SUPPORTED_LOCALES } = require('../utils/i18n');
+const { answerFromRecordings } = require('../utils/callQa');
 const auth = require('./auth');
 
 function trimAudioWithFfmpeg(inputPath, outputPath, ranges) {
@@ -384,6 +385,48 @@ async function handleApiRequest(req, res, urlObj, client) {
         }
 
         return sendJson(res, 200, { ...audit, activeBlacklist, rateLimitStats });
+    }
+
+    // ---- Grounded Call-Audio Chat Q&A ----
+    if (pathname === '/api/chat/ask' && method === 'POST') {
+        try {
+            const body = await readJsonBody(req);
+            const question = String(body.question || '').trim();
+            if (!question) {
+                return sendJson(res, 400, { error: 'Question is required' });
+            }
+            const requestedGuildId = body.guildId ? String(body.guildId) : null;
+            if (requestedGuildId && !auth.canAccessGuild(allowedGuildIds, requestedGuildId)) {
+                return sendJson(res, 403, { error: 'Forbidden: you do not manage this server' });
+            }
+            const recordingId = body.recordingId ? String(body.recordingId) : null;
+            const history = Array.isArray(body.history) ? body.history.slice(-6) : [];
+
+            const result = await answerFromRecordings({
+                guildIds: allowedGuildIds,
+                guildId: requestedGuildId,
+                recordingId,
+                question,
+                history
+            });
+
+            const logGuild = requestedGuildId || result.citations?.[0]?.guildId || (Array.isArray(allowedGuildIds) ? allowedGuildIds[0] : null);
+            if (logGuild) {
+                await Promise.resolve(db.logVoiceEvent(logGuild, 'ask_query', {
+                    userId: session.discordUserId || session.userId || null,
+                    meta: {
+                        source: 'web_panel',
+                        question: question.slice(0, 140),
+                        recordingId,
+                        answered: result.answered
+                    }
+                })).catch(() => {});
+            }
+
+            return sendJson(res, 200, result);
+        } catch (err) {
+            return sendJson(res, 400, { error: err.message || 'Failed to answer question' });
+        }
     }
 
     // ---- Recordings List ----

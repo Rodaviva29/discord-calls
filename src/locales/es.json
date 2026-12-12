@@ -214,5 +214,12 @@
     "transcriptionError": "Error al transcribir/resumir: `{error}`",
     "aiNotConfigured": "Transcripción IA desactivada (no hay clave de API configurada).",
     "notesFileHeader": "# Notas de Reunión — {date}\n\n- **Duración:** {duration}\n- **Participantes:** {participants}\n\n{summary}\n\n---\n\n## Transcripción Completa\n\n{transcript}\n"
+  },
+  "ask": {
+    "answerTitle": "Respuesta de Grabaciones",
+    "refusalTitle": "No Encontrado en las Grabaciones",
+    "questionField": "Pregunta",
+    "sourcesField": "Fuentes de los audios grabados",
+    "footer": "Basado solo en {count} grabación(es) · {provider}"
   }
 }

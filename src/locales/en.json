@@ -214,5 +214,12 @@
     "transcriptionError": "Error during transcription/summarization: `{error}`",
     "aiNotConfigured": "AI transcription is disabled (no AI API key configured).",
     "notesFileHeader": "# Meeting Notes — {date}\n\n- **Duration:** {duration}\n- **Participants:** {participants}\n\n{summary}\n\n---\n\n## Full Transcript\n\n{transcript}\n"
+  },
+  "ask": {
+    "answerTitle": "Recorded Calls Answer",
+    "refusalTitle": "Not Found in Recorded Calls",
+    "questionField": "Question",
+    "sourcesField": "Sources from recorded audio",
+    "footer": "Strictly grounded in {count} recorded call(s) · {provider}"
   }
 }

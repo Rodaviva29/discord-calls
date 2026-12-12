@@ -851,6 +851,102 @@
     stage._stopAscii = () => cancelAnimationFrame(rafId);
   }
 
+  // ---- shadcn / Sonner-style Stacked Toaster ----
+  function toast(title, opts = {}) {
+    const host = document.getElementById('toaster');
+    if (!host) return;
+    const type = opts.type || 'default';
+    const description = opts.description || '';
+    const duration = Math.max(1500, Number(opts.duration) || 3800);
+
+    // Keep at most 4 active toasts stacked cleanly
+    const existing = [...host.querySelectorAll('.toast-item:not(.toast-leaving)')];
+    while (existing.length >= 4) {
+      const oldest = existing.shift();
+      oldest?.remove();
+    }
+
+    const iconName = type === 'success' ? 'checkmark'
+      : type === 'error' ? 'warning'
+      : type === 'warning' ? 'warning'
+      : 'bell';
+
+    const li = document.createElement('li');
+    li.className = `toast-item toast-${type}`;
+    li.setAttribute('role', type === 'error' ? 'alert' : 'status');
+    li.innerHTML = `
+      <span class="toast-icon">${icon(iconName, { size: 16 })}</span>
+      <div class="toast-body">
+        <div class="toast-title">${esc(title)}</div>
+        ${description ? `<div class="toast-desc">${esc(description)}</div>` : ''}
+      </div>
+      <button type="button" class="toast-close" aria-label="Dismiss notification">${icon('x', { size: 13 })}</button>
+      <div class="toast-progress" style="animation-duration:${duration}ms"></div>
+    `;
+    host.appendChild(li);
+
+    let remaining = duration;
+    let startedAt = Date.now();
+    let timerId = null;
+    let dismissed = false;
+
+    const dismiss = () => {
+      if (dismissed) return;
+      dismissed = true;
+      clearTimeout(timerId);
+      li.classList.add('toast-leaving');
+      setTimeout(() => li.remove(), 210);
+    };
+
+    const schedule = () => {
+      startedAt = Date.now();
+      clearTimeout(timerId);
+      timerId = setTimeout(dismiss, remaining);
+    };
+
+    li.addEventListener('pointerenter', () => {
+      clearTimeout(timerId);
+      remaining = Math.max(400, remaining - (Date.now() - startedAt));
+    });
+    li.addEventListener('pointerleave', () => {
+      if (!dismissed) schedule();
+    });
+    li.querySelector('.toast-close')?.addEventListener('click', dismiss);
+    schedule();
+    return dismiss;
+  }
+
+  toast.success = (title, opts = {}) => toast(title, { ...opts, type: 'success' });
+  toast.error = (title, opts = {}) => toast(title, { ...opts, type: 'error', duration: opts.duration || 4800 });
+  toast.warning = (title, opts = {}) => toast(title, { ...opts, type: 'warning' });
+  toast.info = (title, opts = {}) => toast(title, { ...opts, type: 'info' });
+
+  // ---- Smooth Sliding Sidebar Tab Indicator ----
+  function syncNavSlider(instant = false) {
+    const nav = document.getElementById('primaryNav');
+    const slider = document.getElementById('navSlider');
+    if (!nav || !slider) return;
+    const active = nav.querySelector('.nav-item.active');
+    if (!active) {
+      slider.style.opacity = '0';
+      return;
+    }
+    const navRect = nav.getBoundingClientRect();
+    const itemRect = active.getBoundingClientRect();
+    if (navRect.height === 0 || itemRect.height === 0) return;
+
+    if (instant) slider.style.transition = 'none';
+    slider.style.opacity = '1';
+    slider.style.height = `${itemRect.height}px`;
+    slider.style.transform = `translate3d(0, ${Math.round(itemRect.top - navRect.top)}px, 0)`;
+    if (instant) {
+      slider.getBoundingClientRect();
+      slider.style.transition = '';
+    }
+  }
+
+  window.addEventListener('resize', () => syncNavSlider(true));
+
   window.DCUI = {
     icon,
     esc,
@@ -861,6 +957,8 @@
     enhanceSlidingGroups,
     mountKnowledgeGraph,
     mountAsciiFooter,
+    toast,
+    syncNavSlider,
     isSoundEnabled,
     setSoundEnabled
   };

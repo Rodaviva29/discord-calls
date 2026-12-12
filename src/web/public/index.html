@@ -55,7 +55,16 @@
           <select id="guildSelect" class="select"></select>
         </div>
 
-        <nav class="nav" aria-label="Primary">
+        <button id="cmdkTrigger" class="cmdk-trigger" type="button" title="Open Command Palette (Ctrl+K)">
+          <span class="cmdk-trigger-left">
+            <span class="nav-bonus-icon" data-bonus-icon="search" data-bonus-size="14"></span>
+            <span>Search or jump…</span>
+          </span>
+          <kbd id="cmdkShortcutHint" class="cmdk-kbd">Ctrl K</kbd>
+        </button>
+
+        <nav class="nav" id="primaryNav" aria-label="Primary">
+          <div class="nav-slider" id="navSlider" aria-hidden="true"></div>
           <div class="nav-group">
             <div class="nav-group-label">Intelligence</div>
             <button class="nav-item active" data-route="overview" type="button">
@@ -65,6 +74,10 @@
             <button class="nav-item" data-route="recordings" type="button">
               <jigg-icon name="headphones" variant="outline" size="18" animate="hover"></jigg-icon>
               <span>Recordings</span>
+            </button>
+            <button class="nav-item" data-route="chat" type="button">
+              <jigg-icon name="message" variant="outline" size="18" animate="hover"></jigg-icon>
+              <span>Ask calls</span>
             </button>
             <button class="nav-item" data-route="knowledge" type="button">
               <jigg-icon name="globe" variant="outline" size="18" animate="hover"></jigg-icon>
@@ -122,7 +135,6 @@
     </aside>
 
     <main class="main">
-      <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
       <div id="chartTooltip" class="chart-tooltip hidden"></div>
       <div id="viewRoot" class="content"></div>
 
@@ -139,6 +151,7 @@
             <div class="footer-links">
               <a href="#/overview">Overview</a>
               <a href="#/recordings">Recordings</a>
+              <a href="#/chat">Ask calls</a>
               <a href="#/knowledge">Knowledge graph</a>
               <a href="#/bookmarks">Bookmarks</a>
               <a href="#/logs">Audit logs</a>
@@ -153,6 +166,26 @@
         </div>
       </footer>
     </main>
+  </div>
+
+  <!-- shadcn / Sonner Toaster -->
+  <ol id="toaster" class="toaster" aria-live="polite" aria-label="Notifications"></ol>
+
+  <!-- Command K Palette -->
+  <div id="cmdkOverlay" class="cmdk-overlay hidden" role="dialog" aria-modal="true" aria-label="Command Palette">
+    <div class="cmdk-dialog">
+      <div class="cmdk-input-row">
+        <span class="cmdk-search-icon" data-bonus-icon="search" data-bonus-size="16"></span>
+        <input id="cmdkInput" type="text" class="cmdk-input" placeholder="Type a command, search recordings, or ask calls…" autocomplete="off" spellcheck="false" />
+        <kbd class="cmdk-kbd">Esc</kbd>
+      </div>
+      <div id="cmdkList" class="cmdk-list" role="listbox"></div>
+      <div class="cmdk-footer">
+        <span><kbd class="cmdk-kbd">↑</kbd> <kbd class="cmdk-kbd">↓</kbd> Navigate</span>
+        <span><kbd class="cmdk-kbd">↵</kbd> Open</span>
+        <span><kbd class="cmdk-kbd">Esc</kbd> Close</span>
+      </div>
+    </div>
   </div>
 
   <script src="/jiggicons-bonus.js"></script>

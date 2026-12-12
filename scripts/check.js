@@ -732,6 +732,31 @@ async function runDbAndWebTests() {
         assert(logsJson.items.length >= 1, 'Expected audit log entries');
         assert(logsJson.items.some(e => e.event_type === 'config_updated'));
 
+        // Verify grounded Call-Audio Chat Q&A endpoint (answers from recordings, strictly refuses off-topic)
+        const qaOkRes = await fetch(`${base}/api/chat/ask`, {
+            method: 'POST',
+            headers: { ...authHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ guildId: 'guild_1', question: 'What did Sofia say about the launch plan?' })
+        });
+        const qaOkText = await qaOkRes.text();
+        assert.strictEqual(qaOkRes.status, 200, `Expected 200 from /api/chat/ask, got ${qaOkRes.status}: ${qaOkText}`);
+        const qaOkJson = JSON.parse(qaOkText);
+        assert.strictEqual(qaOkJson.answered, true);
+        assert.strictEqual(qaOkJson.groundedOnlyRefusal, false);
+        assert(qaOkJson.citations.length >= 1, 'Expected citations from recorded call');
+        assert(qaOkJson.answer.toLowerCase().includes('launch'));
+
+        const qaRefuseRes = await fetch(`${base}/api/chat/ask`, {
+            method: 'POST',
+            headers: { ...authHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ guildId: 'guild_1', question: 'What is the capital of France?' })
+        });
+        assert.strictEqual(qaRefuseRes.status, 200);
+        const qaRefuseJson = await qaRefuseRes.json();
+        assert.strictEqual(qaRefuseJson.answered, false);
+        assert.strictEqual(qaRefuseJson.groundedOnlyRefusal, true);
+        assert.strictEqual(qaRefuseJson.citations.length, 0);
+
         // Verify skeleton numbering format helpers (digits, zero-padded, roman)
         const ChannelManager = require('../src/managers/ChannelManager');
         const cm = new ChannelManager({ getGuildState: () => ({ settings: { skeletonNameFormat: '{baseName} {roman}' } }) });
