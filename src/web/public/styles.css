@@ -1178,11 +1178,14 @@ mark.tr-hit {
   border: 1px solid var(--hairline);
   border-radius: 12px;
   overflow: hidden;
-  min-height: 400px;
+  min-height: 420px;
   display: flex;
   align-items: center;
   position: relative;
+  cursor: grab;
 }
+.kg-stage.grabbing { cursor: grabbing; }
+.nav-bonus-icon { display: inline-flex; align-items: center; justify-content: center; }
 .kg-svg {
   width: 100%;
   height: auto;

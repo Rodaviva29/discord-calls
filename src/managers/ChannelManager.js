@@ -156,18 +156,17 @@ class ChannelManager {
                 continue;
             }
 
-            const baseName = this.extractBaseName(templateChannel.name);
+            const baseName = this.extractBaseName(templateChannel.name, guildId);
             template.activeChannels = new Set();
 
-            const escapedName = baseName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            const regex = new RegExp(`^${escapedName} #(\\d+)$`);
+            const regex = this.buildSkeletonRegex(baseName, guildId);
 
             const generatedChannels = [];
             for (const [, channel] of channels) {
                 if (channel.id === templateId) continue;
                 const match = channel.name.match(regex);
                 if (match) {
-                    const number = parseInt(match[1], 10);
+                    const number = this.parseSkeletonNumber(match[1]);
                     if (number >= 2) {
                         generatedChannels.push({
                             channel,
@@ -583,7 +582,7 @@ class ChannelManager {
             return null;
         }
 
-        const baseName = this.extractBaseName(templateChannel.name);
+        const baseName = this.extractBaseName(templateChannel.name, guild.id);
         const nextNumber = (templateData.activeChannels?.size || 0) + 2;
 
         const maxPerTemplate = this.getState(guild.id).settings?.skeletonMaxPerTemplate ?? config.skeleton.maxChannelsPerTemplate;
@@ -593,9 +592,7 @@ class ChannelManager {
         }
 
         try {
-            const channelName = config.skeleton.channelNameFormat
-                .replace('{baseName}', baseName)
-                .replace('{number}', nextNumber);
+            const channelName = this.formatSkeletonName(guild.id, baseName, nextNumber);
 
             let previousChannel = templateChannel;
 
@@ -652,8 +649,69 @@ class ChannelManager {
         }
     }
 
-    extractBaseName(channelName) {
-        return channelName.replace(/\s*#\d+$/, '').trim();
+    toRoman(num) {
+        const table = [[1000, 'M'], [900, 'CM'], [500, 'D'], [400, 'CD'], [100, 'C'], [90, 'XC'], [50, 'L'], [40, 'XL'], [10, 'X'], [9, 'IX'], [5, 'V'], [4, 'IV'], [1, 'I']];
+        let n = Math.max(1, Math.floor(Number(num) || 1));
+        let out = '';
+        for (const [v, sym] of table) {
+            while (n >= v) { out += sym; n -= v; }
+        }
+        return out;
+    }
+
+    parseSkeletonNumber(raw) {
+        if (!raw) return 0;
+        if (/^\d+$/.test(raw)) return parseInt(raw, 10);
+        const map = { I: 1, V: 5, X: 10, L: 50, C: 100, D: 500, M: 1000 };
+        let total = 0;
+        const s = String(raw).toUpperCase();
+        for (let i = 0; i < s.length; i++) {
+            const curr = map[s[i]] || 0;
+            const next = map[s[i + 1]] || 0;
+            total += curr < next ? -curr : curr;
+        }
+        return total;
+    }
+
+    getSkeletonFormat(guildId) {
+        const fmt = guildId ? this.getState(guildId)?.settings?.skeletonNameFormat : null;
+        return (fmt && fmt.includes('{baseName}')) ? fmt : config.skeleton.channelNameFormat;
+    }
+
+    formatSkeletonName(guildId, baseName, number) {
+        const fmt = this.getSkeletonFormat(guildId);
+        return fmt
+            .replace(/\{baseName\}/g, baseName)
+            .replace(/\{number:02\}/g, String(number).padStart(2, '0'))
+            .replace(/\{number\}/g, String(number))
+            .replace(/\{roman\}/g, this.toRoman(number))
+            .slice(0, 100);
+    }
+
+    buildSkeletonRegex(baseName, guildId = null) {
+        const fmt = this.getSkeletonFormat(guildId);
+        const escaped = fmt
+            .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+            .replace(/\\\{baseName\\\}/g, baseName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+            .replace(/\\\{number:02\\\}/g, '(\\d+)')
+            .replace(/\\\{number\\\}/g, '(\\d+)')
+            .replace(/\\\{roman\\\}/g, '([IVXLCDM]+)');
+        return new RegExp(`^${escaped}$`, 'i');
+    }
+
+    extractBaseName(channelName, guildId = null) {
+        if (guildId) {
+            const fmt = this.getSkeletonFormat(guildId);
+            const pattern = fmt
+                .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+                .replace(/\\\{baseName\\\}/g, '(.+?)')
+                .replace(/\\\{number:02\\\}/g, '\\d+')
+                .replace(/\\\{number\\\}/g, '\\d+')
+                .replace(/\\\{roman\\\}/g, '[IVXLCDM]+');
+            const m = channelName.match(new RegExp(`^${pattern}$`, 'i'));
+            if (m && m[1]) return m[1].trim();
+        }
+        return channelName.replace(/\s*(?:#|[-—·]\s*)?(?:\d+|[IVXLCDM]+)$/i, '').trim() || channelName.trim();
     }
 
     async cleanupSkeletonChannels(guild, template) {
@@ -703,7 +761,7 @@ class ChannelManager {
     async renumberSkeletonChannels(guild, template) {
         const state = this.getState(guild.id);
         const templateChannel = guild.channels.cache.get(template.templateId);
-        const baseName = templateChannel ? this.extractBaseName(templateChannel.name) : 'Channel';
+        const baseName = templateChannel ? this.extractBaseName(templateChannel.name, guild.id) : 'Channel';
 
         const channels = [...template.activeChannels]
             .map(id => {
@@ -719,9 +777,7 @@ class ChannelManager {
             const correctNumber = i + 2;
 
             if (data.number !== correctNumber) {
-                const newName = config.skeleton.channelNameFormat
-                    .replace('{baseName}', baseName)
-                    .replace('{number}', correctNumber);
+                const newName = this.formatSkeletonName(guild.id, baseName, correctNumber);
 
                 try {
                     await channel.setName(newName);

@@ -270,6 +270,7 @@ function createMockPgPool() {
             if (params[14] != null) g.rate_global_cooldown_ms = params[14];
             if (params[15] != null) g.antiabuse_blacklist_ms = params[15];
             g.updated_at = params[16];
+            if (params[18] != null) g.skeleton_name_format = params[18];
             state.guilds.set(guildId, g);
             return { rows: [], rowCount: 1 };
         }
@@ -426,8 +427,23 @@ function createMockPgPool() {
             return { rows: [{ cnt: rows.length }], rowCount: 1 };
         }
         if (s.startsWith('INSERT INTO voice_events')) {
-            state.voice_events.push({ guild_id: params[0], event_type: params[1], user_id: params[2], channel_id: params[3], created_at: params[5] });
+            state.voice_events.push({
+                id: state.voice_events.length + 1,
+                guild_id: params[0],
+                event_type: params[1],
+                user_id: params[2],
+                channel_id: params[3],
+                meta_json: params[4] ? JSON.parse(params[4]) : null,
+                created_at: params[5]
+            });
             return { rows: [], rowCount: 1 };
+        }
+        if (s.startsWith('SELECT id, guild_id, event_type, user_id, channel_id, meta_json')) {
+            const rows = [...state.voice_events].reverse();
+            return { rows, rowCount: rows.length };
+        }
+        if (s.startsWith('SELECT COUNT(*)::INTEGER AS cnt FROM voice_events')) {
+            return { rows: [{ cnt: state.voice_events.length }], rowCount: 1 };
         }
         if (s.includes('total_recordings')) {
             const recs = [...state.recordings.values()];
@@ -696,16 +712,32 @@ async function runDbAndWebTests() {
         assert.strictEqual(exportRes.status, 200);
         assert((await exportRes.text()).includes('Web Panel bookmark'));
 
-        // Update guild config via Web API
+        // Update guild config via Web API (including skeleton numbering format)
         const putCfgRes = await fetch(`${base}/api/guilds/guild_1/config`, {
             method: 'PUT',
             headers: { ...authHeaders, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ language: 'es', settings: { skeletonMaxPerTemplate: 12 } })
+            body: JSON.stringify({ language: 'es', settings: { skeletonMaxPerTemplate: 12, skeletonNameFormat: '{baseName} {roman}' } })
         });
         assert.strictEqual(putCfgRes.status, 200);
         await putCfgRes.json();
-        assert.strictEqual((await db.loadGuildConfig('guild_1')).language, 'es');
-        assert.strictEqual((await db.loadGuildConfig('guild_1')).settings.skeletonMaxPerTemplate, 12);
+        const updatedCfg = await db.loadGuildConfig('guild_1');
+        assert.strictEqual(updatedCfg.language, 'es');
+        assert.strictEqual(updatedCfg.settings.skeletonMaxPerTemplate, 12);
+        assert.strictEqual(updatedCfg.settings.skeletonNameFormat, '{baseName} {roman}');
+
+        // Audit logs & rate limits endpoint returns logged events
+        const logsRes = await fetch(`${base}/api/logs?guildId=guild_1`, { headers: authHeaders });
+        assert.strictEqual(logsRes.status, 200);
+        const logsJson = await logsRes.json();
+        assert(logsJson.items.length >= 1, 'Expected audit log entries');
+        assert(logsJson.items.some(e => e.event_type === 'config_updated'));
+
+        // Verify skeleton numbering format helpers (digits, zero-padded, roman)
+        const ChannelManager = require('../src/managers/ChannelManager');
+        const cm = new ChannelManager({ getGuildState: () => ({ settings: { skeletonNameFormat: '{baseName} {roman}' } }) });
+        assert.strictEqual(cm.formatSkeletonName('g1', 'Lobby', 4), 'Lobby IV');
+        const cm2 = new ChannelManager({ getGuildState: () => ({ settings: { skeletonNameFormat: '{baseName} {number:02}' } }) });
+        assert.strictEqual(cm2.formatSkeletonName('g1', 'Lobby', 3), 'Lobby 03');
     } finally {
         server.closeAllConnections?.();
         await new Promise(resolve => server.close(resolve));

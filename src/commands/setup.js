@@ -241,7 +241,7 @@ async function setupSkeleton(interaction, client) {
     await client.channelManager.addSkeletonTemplate(channel.id, guildId);
 
     try {
-        const newName = `${baseName} #1`;
+        const newName = client.channelManager.formatSkeletonName(guildId, baseName, 1);
         if (channel.name !== newName) {
             await channel.setName(newName);
         }

@@ -15,7 +15,9 @@
     chartDays: 30,
     recSearch: '',
     bmSearch: '',
-    bmPinnedOnly: false
+    bmPinnedOnly: false,
+    logCategory: '',
+    logSearch: ''
   };
 
   let livePollTimer = null;
@@ -144,7 +146,7 @@
       }
       state.route = 'recording-detail';
       state.selectedRecordingId = nextId;
-    } else if (['overview', 'recordings', 'knowledge', 'bookmarks', 'live', 'settings'].includes(parts[0])) {
+    } else if (['overview', 'recordings', 'knowledge', 'bookmarks', 'live', 'logs', 'settings'].includes(parts[0])) {
       state.route = parts[0];
       state.selectedRecordingId = null;
     } else {
@@ -2142,6 +2144,180 @@
     });
   }
 
+  // ---- View: Audit Logs & Rate Limits ----
+  async function renderLogs() {
+    const gid = state.selectedGuildId;
+    const qs = new URLSearchParams();
+    if (gid) qs.set('guildId', gid);
+    if (state.logCategory) qs.set('category', state.logCategory);
+    if (state.logSearch) qs.set('search', state.logSearch);
+    const data = await api(`/api/logs?${qs.toString()}`);
+
+    const st = data.stats || { totalEvents: 0, rateLimits24h: 0, blacklists24h: 0, configChanges24h: 0, channelActions24h: 0 };
+    const activeBl = data.activeBlacklist || [];
+    const rlStats = data.rateLimitStats || [];
+    const guildNames = new Map(state.guilds.map(g => [g.id, g.name]));
+
+    const eventIcon = (type) => {
+      if (type === 'rate_limit_hit' || type === 'user_blacklisted') return UI.icon('warning', { size: 15 });
+      if (type === 'user_unbanned') return UI.icon('checkmark', { size: 15 });
+      if (type.startsWith('config_') || type.startsWith('trigger_') || type.startsWith('template_')) return UI.icon('settings', { size: 15 });
+      if (type.startsWith('recording_')) return UI.icon('headphones', { size: 15 });
+      if (type.startsWith('marker_')) return UI.icon('bookmark', { size: 15 });
+      if (type.startsWith('skeleton_')) return UI.icon('cube', { size: 15 });
+      return UI.icon('headset', { size: 15 });
+    };
+
+    const eventLabel = (type) => String(type || 'event').replace(/_/g, ' ');
+
+    const rlHtml = rlStats.length > 0
+      ? rlStats.map(r => {
+          const pct = Math.min(100, Math.round((r.recentCreations / Math.max(1, r.maxPerMin)) * 100));
+          return `
+            <div class="share-row">
+              <div class="share-top">
+                <span class="share-name">${esc(r.guildName)}</span>
+                <span class="mono muted">${r.recentCreations} / ${r.maxPerMin} per min · cooldown ${(r.userCooldownMs / 1000).toFixed(0)}s</span>
+              </div>
+              <div class="share-track"><div class="share-fill" style="width:${pct}%;background:${pct > 80 ? 'var(--series-1)' : 'var(--series-3)'}"></div></div>
+            </div>
+          `;
+        }).join('')
+      : '<p class="muted">No connected servers</p>';
+
+    const blHtml = activeBl.length > 0
+      ? activeBl.map(b => `
+          <div class="compact-row">
+            <div class="row-gap">
+              ${UI.icon('warning', { size: 14 })}
+              <strong>${esc(b.userName)}</strong>
+              <span class="tag mono">${esc(b.userId)}</span>
+              <span class="tag">${esc(b.guildName)}</span>
+            </div>
+            <div class="row-gap">
+              <span class="tag mono">${fmtSec(b.remainingSec)} left</span>
+              <button type="button" class="btn btn-secondary btn-sm" data-log-unban="${esc(b.userId)}" data-log-guild="${esc(b.guildId)}">${UI.icon('checkmark', { size: 13 })}<span>Unban</span></button>
+            </div>
+          </div>
+        `).join('')
+      : '<p class="muted">No users currently blacklisted</p>';
+
+    const itemsHtml = (data.items || []).length > 0
+      ? data.items.map(ev => {
+          const metaPairs = ev.meta && typeof ev.meta === 'object'
+            ? Object.entries(ev.meta)
+                .filter(([, v]) => v !== null && v !== undefined && v !== '')
+                .slice(0, 5)
+                .map(([k, v]) => `<span class="tag mono">${esc(k)}: ${esc(typeof v === 'object' ? JSON.stringify(v) : String(v))}</span>`)
+                .join('')
+            : '';
+          const isWarn = ev.event_type === 'rate_limit_hit' || ev.event_type === 'user_blacklisted';
+          return `
+            <div class="list-row ${isWarn ? 'decision-row' : ''}">
+              <div class="row-between">
+                <div class="row-gap">
+                  ${eventIcon(ev.event_type)}
+                  <span class="item-title" style="text-transform:capitalize">${esc(eventLabel(ev.event_type))}</span>
+                  <span class="tag">${esc(guildNames.get(ev.guild_id) || ev.guild_id)}</span>
+                  ${ev.user_id ? `<span class="tag mono">user:${esc(ev.user_id)}</span>` : ''}
+                  ${ev.channel_id ? `<span class="tag mono">ch:${esc(ev.channel_id)}</span>` : ''}
+                </div>
+                <span class="mono muted" style="font-size:12px">${fmtDate(ev.created_at)}</span>
+              </div>
+              ${metaPairs ? `<div class="tag-row" style="margin-top:8px">${metaPairs}</div>` : ''}
+            </div>
+          `;
+        }).join('')
+      : `<div class="empty-state">${UI.icon('receipt', { size: 24 })}<div>No audit events match your filter</div></div>`;
+
+    $('viewRoot').innerHTML = `
+      <div class="page-head">
+        <div>
+          <h1 class="head-with-icon">${UI.icon('receipt', { size: 22 })}<span>Audit logs &amp; rate limits</span></h1>
+          <div class="page-sub">Real-time anti-abuse monitor, temporary blacklist, and full server audit trail</div>
+        </div>
+        <button class="btn btn-primary btn-sm" id="refreshLogsBtn">${UI.icon('reset', { size: 14 })}<span>Refresh</span></button>
+      </div>
+
+      <section class="kpi-row">
+        <div class="kpi">
+          <span class="kpi-label head-with-icon">${UI.icon('receipt', { size: 14 })}<span>Events logged</span></span>
+          <span class="kpi-value mono">${st.totalEvents}</span>
+          <span class="kpi-sub">${st.channelActions24h} channel actions (24h)</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label head-with-icon">${UI.icon('warning', { size: 14 })}<span>Rate limits (24h)</span></span>
+          <span class="kpi-value mono">${st.rateLimits24h}</span>
+          <span class="kpi-sub">${st.blacklists24h} auto-blacklisted</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label head-with-icon">${UI.icon('lock', { size: 14 })}<span>Active blacklist</span></span>
+          <span class="kpi-value mono">${activeBl.length}</span>
+          <span class="kpi-sub">Temporary anti-abuse holds</span>
+        </div>
+        <div class="kpi">
+          <span class="kpi-label head-with-icon">${UI.icon('settings', { size: 14 })}<span>Config changes (24h)</span></span>
+          <span class="kpi-value mono">${st.configChanges24h}</span>
+          <span class="kpi-sub">Web Panel &amp; slash updates</span>
+        </div>
+      </section>
+
+      <div class="grid-2">
+        <section class="section">
+          <div class="section-head"><h2 class="head-with-icon">${UI.icon('flash', { size: 16 })}<span>Live rate-limit monitor</span></h2></div>
+          <div class="stack">${rlHtml}</div>
+        </section>
+
+        <section class="section">
+          <div class="section-head"><h2 class="head-with-icon">${UI.icon('warning', { size: 16 })}<span>Active temporary blacklist (${activeBl.length})</span></h2></div>
+          <div class="stack">${blHtml}</div>
+        </section>
+      </div>
+
+      <section class="section">
+        <div class="section-head">
+          <h2 class="head-with-icon">${UI.icon('filter', { size: 16 })}<span>Audit trail (${data.total})</span></h2>
+          <div class="row-gap">
+            <div style="width:210px">
+              <select id="logCategorySelect" class="select">
+                <option value="" ${state.logCategory === '' ? 'selected' : ''}>All categories</option>
+                <option value="ratelimit" ${state.logCategory === 'ratelimit' ? 'selected' : ''}>Rate limits &amp; anti-abuse</option>
+                <option value="channels" ${state.logCategory === 'channels' ? 'selected' : ''}>Dynamic channels</option>
+                <option value="recordings" ${state.logCategory === 'recordings' ? 'selected' : ''}>Recordings &amp; bookmarks</option>
+                <option value="settings" ${state.logCategory === 'settings' ? 'selected' : ''}>Settings &amp; config</option>
+              </select>
+            </div>
+            <div class="input-icon-wrap" style="width:240px">
+              <span class="input-icon">${UI.icon('search', { size: 15 })}</span>
+              <input id="logSearchInput" type="search" class="input" placeholder="Filter by event, user, actor..." value="${esc(state.logSearch)}" />
+            </div>
+          </div>
+        </div>
+        <div class="stack">${itemsHtml}</div>
+      </section>
+    `;
+
+    UI.enhanceSelects($('viewRoot'));
+    $('refreshLogsBtn').onclick = () => renderLogs();
+    $('logCategorySelect').onchange = (e) => {
+      state.logCategory = e.target.value;
+      renderLogs();
+    };
+    let debounce = null;
+    $('logSearchInput').oninput = (e) => {
+      state.logSearch = e.target.value;
+      clearTimeout(debounce);
+      debounce = setTimeout(() => renderLogs(), 220);
+    };
+    document.querySelectorAll('[data-log-unban]').forEach(btn => {
+      btn.onclick = async () => {
+        await api(`/api/guilds/${encodeURIComponent(btn.dataset.logGuild)}/blacklist/${encodeURIComponent(btn.dataset.logUnban)}`, { method: 'DELETE' });
+        showToast('User removed from blacklist');
+        renderLogs();
+      };
+    });
+  }
+
   // ---- View: Server Settings ----
   async function renderSettings() {
     const gid = state.selectedGuildId || state.guilds[0]?.id;
@@ -2193,7 +2369,7 @@
     $('viewRoot').innerHTML = `
       <div class="page-head">
         <div>
-          <h1 class="head-with-icon">${UI.icon('toggle-left', { size: 22 })}<span>Settings</span></h1>
+          <h1 class="head-with-icon">${UI.icon('settings', { size: 22 })}<span>Settings</span></h1>
           <div class="page-sub">All changes persist in PostgreSQL and apply live without restarting the bot</div>
         </div>
       </div>
@@ -2260,6 +2436,11 @@
               <input id="cfgOfficeDelay" type="number" min="1000" max="60000" class="input" value="${s.officeDeleteDelayMs ?? 5000}" />
             </div>
             <div class="form-group">
+              <label class="field-label">Skeleton numbering format</label>
+              <input id="cfgSkelFmt" class="input mono" value="${esc(s.skeletonNameFormat || '{baseName} #{number}')}" placeholder="{baseName} #{number}" />
+              <div class="muted mono" id="skelFmtPreview" style="font-size:11px"></div>
+            </div>
+            <div class="form-group">
               <label class="field-label">Skeleton min empty channels</label>
               <input id="cfgSkelMin" type="number" min="1" max="5" class="input" value="${s.skeletonMinAvailable ?? 1}" />
             </div>
@@ -2278,6 +2459,14 @@
             <div class="form-group">
               <label class="field-label">Blacklist duration (ms)</label>
               <input id="cfgBlMs" type="number" min="10000" max="3600000" class="input" value="${s.antiAbuseBlacklistMs ?? 300000}" />
+            </div>
+          </div>
+          <div style="margin-top:14px">
+            <span class="field-label">Skeleton numbering presets (<span class="mono">{baseName}</span>, <span class="mono">{number}</span>, <span class="mono">{number:02}</span>, <span class="mono">{roman}</span>)</span>
+            <div class="row-gap">
+              ${['{baseName} #{number}', '{baseName} {number:02}', '{baseName} — {number}', '{baseName} {roman}', '#{number} · {baseName}'].map(p =>
+                `<button type="button" class="btn btn-secondary btn-sm mono" data-skel-preset="${esc(p)}">${esc(p)}</button>`
+              ).join('')}
             </div>
           </div>
         </section>
@@ -2325,6 +2514,25 @@
 
     UI.enhanceSelects($('viewRoot'));
 
+    const toRoman = (n) => ['I', 'II', 'III'][n - 1] || String(n);
+    const updateSkelPreview = () => {
+      const fmt = ($('cfgSkelFmt').value || '{baseName} #{number}').trim();
+      const renderSample = (num) => fmt
+        .replace(/\{baseName\}/g, 'Lobby')
+        .replace(/\{number:02\}/g, String(num).padStart(2, '0'))
+        .replace(/\{number\}/g, String(num))
+        .replace(/\{roman\}/g, toRoman(num));
+      $('skelFmtPreview').textContent = `Preview: ${renderSample(1)}, ${renderSample(2)}, ${renderSample(3)}`;
+    };
+    updateSkelPreview();
+    $('cfgSkelFmt').oninput = updateSkelPreview;
+    document.querySelectorAll('[data-skel-preset]').forEach(btn => {
+      btn.onclick = () => {
+        $('cfgSkelFmt').value = btn.dataset.skelPreset;
+        updateSkelPreview();
+      };
+    });
+
     $('settingsForm').onsubmit = async (e) => {
       e.preventDefault();
       const logOpt = $('cfgRecLog').selectedOptions[0];
@@ -2342,6 +2550,7 @@
               officeNameFormat: $('cfgOfficeFmt').value.trim(),
               officeUserLimit: Number($('cfgOfficeLimit').value),
               officeDeleteDelayMs: Number($('cfgOfficeDelay').value),
+              skeletonNameFormat: $('cfgSkelFmt').value.trim() || '{baseName} #{number}',
               skeletonMinAvailable: Number($('cfgSkelMin').value),
               skeletonMaxPerTemplate: Number($('cfgSkelMax').value),
               rateMaxPerMin: Number($('cfgRateMax').value),
@@ -2410,6 +2619,7 @@
       else if (state.route === 'knowledge') await renderKnowledge();
       else if (state.route === 'bookmarks') await renderBookmarks();
       else if (state.route === 'live') await renderLive();
+      else if (state.route === 'logs') await renderLogs();
       else if (state.route === 'settings') await renderSettings();
     } catch (err) {
       if (err.message !== 'Unauthorized') {

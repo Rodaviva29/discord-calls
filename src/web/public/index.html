@@ -83,8 +83,12 @@
               <span>Live voice</span>
               <span id="liveNavPill" class="nav-pill hidden">Live</span>
             </button>
+            <button class="nav-item" data-route="logs" type="button">
+              <jigg-icon name="receipt" variant="outline" size="18" animate="hover"></jigg-icon>
+              <span>Audit logs</span>
+            </button>
             <button class="nav-item" data-route="settings" type="button">
-              <jigg-icon name="toggle-left" variant="outline" size="18" animate="hover"></jigg-icon>
+              <span class="nav-bonus-icon" data-bonus-icon="settings"></span>
               <span>Settings</span>
             </button>
           </div>
@@ -110,7 +114,7 @@
               <jigg-icon name="bell" variant="outline" size="16" animate="hover"></jigg-icon>
             </button>
             <button id="logoutBtn" class="dock-btn hidden" type="button" title="Sign out" aria-label="Sign out">
-              <jigg-icon name="door" variant="outline" size="16" animate="hover"></jigg-icon>
+              <span class="nav-bonus-icon" data-bonus-icon="sign-out" data-bonus-size="16"></span>
             </button>
           </div>
         </div>
@@ -158,6 +162,7 @@
     </main>
   </div>
 
+  <script src="/jiggicons-bonus.js"></script>
   <script src="/ui.js"></script>
   <script src="/app.js"></script>
 </body>

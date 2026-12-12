@@ -69,12 +69,15 @@ async function initDatabase() {
             skeleton_min_available INTEGER,
             skeleton_max_per_template INTEGER,
             skeleton_delete_delay_ms INTEGER,
+            skeleton_name_format TEXT,
             rate_max_per_min INTEGER,
             rate_user_cooldown_ms INTEGER,
             rate_global_cooldown_ms INTEGER,
             antiabuse_blacklist_ms INTEGER,
             updated_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
         );
+
+        ALTER TABLE guilds ADD COLUMN IF NOT EXISTS skeleton_name_format TEXT;
 
         CREATE TABLE IF NOT EXISTS office_triggers (
             guild_id TEXT NOT NULL REFERENCES guilds(guild_id) ON DELETE CASCADE,
@@ -270,6 +273,7 @@ async function loadGuildConfig(guildId) {
             skeletonMinAvailable: row?.skeleton_min_available ?? config.skeleton.minAvailableChannels,
             skeletonMaxPerTemplate: row?.skeleton_max_per_template ?? config.skeleton.maxChannelsPerTemplate,
             skeletonDeleteDelayMs: row?.skeleton_delete_delay_ms ?? config.skeleton.deleteDelayMs,
+            skeletonNameFormat: row?.skeleton_name_format || config.skeleton.channelNameFormat,
             rateMaxPerMin: row?.rate_max_per_min ?? config.rateLimit.maxChannelCreationsPerMinute,
             rateUserCooldownMs: row?.rate_user_cooldown_ms ?? config.rateLimit.userCooldownMs,
             rateGlobalCooldownMs: row?.rate_global_cooldown_ms ?? config.rateLimit.globalCooldownMs,
@@ -324,7 +328,8 @@ async function saveGuildConfig(guildId, data) {
                 rate_user_cooldown_ms = COALESCE($14, rate_user_cooldown_ms),
                 rate_global_cooldown_ms = COALESCE($15, rate_global_cooldown_ms),
                 antiabuse_blacklist_ms = COALESCE($16, antiabuse_blacklist_ms),
-                updated_at = $17
+                updated_at = $17,
+                skeleton_name_format = COALESCE($19, skeleton_name_format)
              WHERE guild_id = $18`,
             [
                 data.language || null,
@@ -344,7 +349,8 @@ async function saveGuildConfig(guildId, data) {
                 s.rateGlobalCooldownMs ?? null,
                 s.antiAbuseBlacklistMs ?? null,
                 Date.now(),
-                guildId
+                guildId,
+                s.skeletonNameFormat ?? null
             ]
         );
 
@@ -1019,6 +1025,103 @@ function logVoiceEvent(guildId, eventType, { userId = null, channelId = null, me
     } catch {}
 }
 
+const AUDIT_CATEGORIES = {
+    ratelimit: ['rate_limit_hit', 'user_blacklisted', 'user_unbanned'],
+    channels: ['office_created', 'office_deleted', 'office_action', 'skeleton_created'],
+    recordings: ['recording_started', 'recording_stopped', 'recording_deleted', 'marker_added', 'marker_updated', 'marker_deleted'],
+    settings: ['config_updated', 'trigger_added', 'trigger_removed', 'template_added', 'template_removed']
+};
+
+async function listAuditLogs({ guildIds = null, guildId = null, category = '', search = '', limit = 80, offset = 0 } = {}) {
+    const pool = getPool();
+    const where = [];
+    const params = [];
+
+    if (guildId) {
+        params.push(guildId);
+        where.push(`guild_id = $${params.length}`);
+    } else if (Array.isArray(guildIds)) {
+        if (guildIds.length === 0) {
+            return { items: [], total: 0, stats: { totalEvents: 0, rateLimits24h: 0, blacklists24h: 0, configChanges24h: 0, channelActions24h: 0 } };
+        }
+        params.push(guildIds);
+        where.push(`guild_id = ANY($${params.length}::text[])`);
+    }
+
+    const scopeWhere = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const scopeParams = [...params];
+
+    if (category && AUDIT_CATEGORIES[category]) {
+        params.push(AUDIT_CATEGORIES[category]);
+        where.push(`event_type = ANY($${params.length}::text[])`);
+    }
+
+    if (search && search.trim()) {
+        params.push(`%${search.trim()}%`);
+        const p = `$${params.length}`;
+        where.push(`(event_type ILIKE ${p} OR COALESCE(user_id, '') ILIKE ${p} OR COALESCE(channel_id, '') ILIKE ${p} OR COALESCE(meta_json::text, '') ILIKE ${p})`);
+    }
+
+    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const limitIdx = params.length + 1;
+    const offsetIdx = params.length + 2;
+    const since24h = Date.now() - 24 * 60 * 60 * 1000;
+
+    const [itemsRes, countRes, statsRes] = await Promise.all([
+        pool.query(
+            `SELECT id, guild_id, event_type, user_id, channel_id, meta_json, created_at::BIGINT AS created_at
+             FROM voice_events
+             ${whereSql}
+             ORDER BY created_at DESC, id DESC
+             LIMIT $${limitIdx} OFFSET $${offsetIdx}`,
+            [...params, limit, offset]
+        ),
+        pool.query(`SELECT COUNT(*)::INTEGER AS cnt FROM voice_events ${whereSql}`, params),
+        pool.query(
+            `SELECT event_type, created_at::BIGINT AS created_at
+             FROM voice_events ${scopeWhere}
+             ORDER BY created_at DESC
+             LIMIT 1000`,
+            scopeParams
+        )
+    ]);
+
+    let rateLimits24h = 0;
+    let blacklists24h = 0;
+    let configChanges24h = 0;
+    let channelActions24h = 0;
+    for (const r of statsRes.rows) {
+        const ts = Number(r.created_at) || 0;
+        if (ts < since24h) continue;
+        if (r.event_type === 'rate_limit_hit') rateLimits24h++;
+        else if (r.event_type === 'user_blacklisted') blacklists24h++;
+        else if (AUDIT_CATEGORIES.settings.includes(r.event_type)) configChanges24h++;
+        else if (AUDIT_CATEGORIES.channels.includes(r.event_type)) channelActions24h++;
+    }
+
+    const items = itemsRes.rows.map(r => ({
+        id: r.id,
+        guild_id: r.guild_id,
+        event_type: r.event_type,
+        user_id: r.user_id || null,
+        channel_id: r.channel_id || null,
+        meta: typeof r.meta_json === 'string' ? JSON.parse(r.meta_json || 'null') : (r.meta_json || null),
+        created_at: Number(r.created_at)
+    }));
+
+    return {
+        items,
+        total: countRes.rows[0]?.cnt || 0,
+        stats: {
+            totalEvents: statsRes.rows.length,
+            rateLimits24h,
+            blacklists24h,
+            configChanges24h,
+            channelActions24h
+        }
+    };
+}
+
 async function getAnalytics({ guildIds = null, guildId = null, days = 30 } = {}) {
     const pool = getPool();
     const sinceMs = Date.now() - days * 24 * 60 * 60 * 1000;
@@ -1167,5 +1270,6 @@ module.exports = {
     getKnowledgeGraph,
     deleteRecording,
     logVoiceEvent,
+    listAuditLogs,
     getAnalytics
 };

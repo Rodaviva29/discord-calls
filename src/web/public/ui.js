@@ -11,25 +11,31 @@
     'toggle-left', 'trophy', 'umbrella', 'upload', 'weather-moon', 'windmill'
   ]);
 
+  const BONUS_ALIASES = {
+    trash: 'delete',
+    plus: 'add',
+    x: 'dismiss',
+    check: 'checkmark',
+    chevronDown: 'chevron-down',
+    reset: 'arrow-sync',
+    users: 'people',
+    user: 'person',
+    logout: 'sign-out',
+    minus: 'subtract',
+    alert: 'warning'
+  };
+
   const UTILITY_SVGS = {
-    search: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/>',
     scissors: '<circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.12 15.88"/><path d="M14.47 14.48 20 20"/><path d="M8.12 8.12 12 12"/>',
     play: '<polygon points="6 4 20 12 6 20 6 4"/>',
     pause: '<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>',
     stop: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
-    plus: '<path d="M12 5v14"/><path d="M5 12h14"/>',
-    trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/><path d="M10 11v6"/><path d="M14 11v6"/>',
-    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
-    chevronDown: '<path d="m6 9 6 6 6-6"/>',
-    check: '<path d="M20 6 9 17l-5-5"/>',
-    x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
     arrowLeft: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
     sliders: '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/>',
     activity: '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
-    users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
     fileText: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>',
     radio: '<circle cx="12" cy="12" r="2"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49"/><path d="M7.76 16.24a6 6 0 0 1 0-8.49"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/><path d="M4.93 19.07a10 10 0 0 1 0-14.14"/>',
-    reset: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/>'
+    center: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3"/><path d="M12 19v3"/><path d="M2 12h3"/><path d="M19 12h3"/>'
   };
 
   function isSoundEnabled() {
@@ -52,8 +58,26 @@
       const soundAttr = isSoundEnabled() ? ' sound volume="0.35"' : '';
       return `<jigg-icon name="${name}" variant="${variant}" size="${size}" animate="${animate}"${soundAttr}></jigg-icon>`;
     }
+    const bonusKey = BONUS_ALIASES[name] || name;
+    const bonusMap = window.JIGGICONS_BONUS || {};
+    if (bonusMap[bonusKey]) {
+      return `<svg class="ui-icon jigg-bonus" width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${bonusMap[bonusKey]}</svg>`;
+    }
     const paths = UTILITY_SVGS[name] || UTILITY_SVGS.fileText;
     return `<svg class="ui-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+  }
+
+  function hydrateStaticBonusIcons() {
+    document.querySelectorAll('[data-bonus-icon]').forEach(el => {
+      const name = el.dataset.bonusIcon;
+      const size = Number(el.dataset.bonusSize) || 18;
+      el.innerHTML = icon(name, { size });
+    });
+  }
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', hydrateStaticBonusIcons);
+  } else {
+    hydrateStaticBonusIcons();
   }
 
   function esc(val) {
@@ -328,6 +352,7 @@
     const height = Math.max(compact ? 380 : 440, maxColCount * (cardH + rowGap) + topPad + bottomPad);
 
     const pos = new Map();
+    const initialPos = new Map();
     const usableW = width - padX * 2 - cardW;
     const colXs = columns.map((_, idx) =>
       columns.length === 1
@@ -341,7 +366,9 @@
       const totalStackH = col.nodes.length * cardH + Math.max(0, col.nodes.length - 1) * rowGap;
       const startY = topPad + Math.max(0, (height - topPad - bottomPad - totalStackH) / 2) + cardH / 2;
       col.nodes.forEach((node, rowIdx) => {
-        pos.set(node.id, { x, y: startY + rowIdx * (cardH + rowGap) });
+        const pt = { x, y: startY + rowIdx * (cardH + rowGap) };
+        pos.set(node.id, { ...pt });
+        initialPos.set(node.id, { ...pt });
         colIndexByNode.set(node.id, colIdx);
       });
     });
@@ -364,21 +391,26 @@
           ${availableTypes.map(t => `<button type="button" class="filter-btn" data-kg-type="${t}"><span class="kg-shape-dot shape-${typeMeta[t].shape}"></span>${typeMeta[t].label} (${byType.get(t).length})</button>`).join('')}
         </div>
         <div class="row-gap">
+          <button type="button" class="btn btn-secondary btn-sm" data-kg-center="1" title="Center graph & reset positions">
+            ${icon('center', { size: 14 })}
+            <span>Center</span>
+          </button>
           <div class="segmented">
-            <button type="button" class="filter-btn mono" data-kg-zoom="out" title="Zoom out">−</button>
-            <button type="button" class="filter-btn mono" data-kg-zoom="reset" title="Reset view">100%</button>
-            <button type="button" class="filter-btn mono" data-kg-zoom="in" title="Zoom in">+</button>
+            <button type="button" class="filter-btn mono" data-kg-zoom="out" title="Zoom out">${icon('subtract', { size: 13 })}</button>
+            <button type="button" class="filter-btn mono" data-kg-zoom="reset" title="Reset zoom">100%</button>
+            <button type="button" class="filter-btn mono" data-kg-zoom="in" title="Zoom in">${icon('add', { size: 13 })}</button>
           </div>
         </div>
       </div>
       <div class="kg-layout">
-        <div class="kg-stage">
+        <div class="kg-stage" data-kg-stage>
           <svg viewBox="0 0 ${width} ${height}" class="kg-svg" data-kg-svg></svg>
         </div>
         <div class="kg-inspector" data-kg-inspector></div>
       </div>
     `;
 
+    const stageEl = container.querySelector('[data-kg-stage]');
     const svgEl = container.querySelector('[data-kg-svg]');
     const inspectorEl = container.querySelector('[data-kg-inspector]');
     const zoomResetBtn = container.querySelector('[data-kg-zoom="reset"]');
@@ -512,50 +544,111 @@
       }
     }
 
-    // Drag & click handling on SVG
+    // Full canvas pan + individual node drag + Center button
     let draggingId = null;
+    let dragOffsetX = 0;
+    let dragOffsetY = 0;
+    let isPanning = false;
+    let panStartClientX = 0;
+    let panStartClientY = 0;
+    let panOrigX = 0;
+    let panOrigY = 0;
     let dragMoved = false;
 
-    function svgPoint(e) {
+    function clientToSvg(clientX, clientY) {
       const rect = svgEl.getBoundingClientRect();
       return {
-        x: (((e.clientX - rect.left) / rect.width) * width - panX) / zoom,
-        y: (((e.clientY - rect.top) / rect.height) * height - panY) / zoom
+        x: ((clientX - rect.left) / rect.width) * width,
+        y: ((clientY - rect.top) / rect.height) * height
       };
     }
+
+    function clientToWorld(clientX, clientY) {
+      const s = clientToSvg(clientX, clientY);
+      return { x: (s.x - panX) / zoom, y: (s.y - panY) / zoom };
+    }
+
+    function centerGraph(resetNodes = false) {
+      zoom = 1;
+      panX = 0;
+      panY = 0;
+      if (resetNodes) {
+        for (const [id, pt] of initialPos) pos.set(id, { ...pt });
+      }
+      renderSvg();
+    }
+
+    container.querySelector('[data-kg-center]')?.addEventListener('click', () => centerGraph(true));
 
     container.querySelectorAll('[data-kg-zoom]').forEach(btn => {
       btn.onclick = () => {
         const act = btn.dataset.kgZoom;
-        if (act === 'in') zoom = Math.min(1.6, zoom + 0.15);
-        else if (act === 'out') zoom = Math.max(0.65, zoom - 0.15);
-        else { zoom = 1; panX = 0; panY = 0; }
+        const prevZoom = zoom;
+        if (act === 'in') zoom = Math.min(1.8, zoom + 0.15);
+        else if (act === 'out') zoom = Math.max(0.55, zoom - 0.15);
+        else return centerGraph(false);
+        // Keep viewport center stable while zooming
+        const cx = width / 2;
+        const cy = height / 2;
+        panX = cx - ((cx - panX) / prevZoom) * zoom;
+        panY = cy - ((cy - panY) / prevZoom) * zoom;
         renderSvg();
       };
     });
 
     svgEl.addEventListener('wheel', (e) => {
       e.preventDefault();
-      zoom = Math.min(1.6, Math.max(0.65, zoom + (e.deltaY < 0 ? 0.08 : -0.08)));
+      const prevZoom = zoom;
+      const nextZoom = Math.min(1.8, Math.max(0.55, zoom + (e.deltaY < 0 ? 0.1 : -0.1)));
+      const pt = clientToSvg(e.clientX, e.clientY);
+      panX = pt.x - ((pt.x - panX) / prevZoom) * nextZoom;
+      panY = pt.y - ((pt.y - panY) / prevZoom) * nextZoom;
+      zoom = nextZoom;
       renderSvg();
     }, { passive: false });
 
     svgEl.onpointerdown = (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
       const g = e.target.closest('.kg-node');
-      if (!g) return;
-      draggingId = g.dataset.nodeId;
       dragMoved = false;
       svgEl.setPointerCapture(e.pointerId);
+
+      if (g) {
+        draggingId = g.dataset.nodeId;
+        const cur = pos.get(draggingId);
+        const wpt = clientToWorld(e.clientX, e.clientY);
+        dragOffsetX = (cur?.x ?? wpt.x) - wpt.x;
+        dragOffsetY = (cur?.y ?? wpt.y) - wpt.y;
+        stageEl?.classList.add('grabbing');
+      } else {
+        isPanning = true;
+        panStartClientX = e.clientX;
+        panStartClientY = e.clientY;
+        panOrigX = panX;
+        panOrigY = panY;
+        stageEl?.classList.add('grabbing');
+      }
     };
 
     svgEl.onpointermove = (e) => {
       if (draggingId) {
-        const pt = svgPoint(e);
+        const wpt = clientToWorld(e.clientX, e.clientY);
         pos.set(draggingId, {
-          x: Math.max(44, Math.min(width - 44, pt.x)),
-          y: Math.max(30, Math.min(height - 30, pt.y))
+          x: wpt.x + dragOffsetX,
+          y: wpt.y + dragOffsetY
         });
         dragMoved = true;
+        renderSvg();
+        return;
+      }
+      if (isPanning) {
+        const rect = svgEl.getBoundingClientRect();
+        const dx = ((e.clientX - panStartClientX) / rect.width) * width;
+        const dy = ((e.clientY - panStartClientY) / rect.height) * height;
+        if (Math.hypot(dx, dy) > 2) dragMoved = true;
+        panX = panOrigX + dx;
+        panY = panOrigY + dy;
         renderSvg();
         return;
       }
@@ -567,17 +660,28 @@
       }
     };
 
-    svgEl.onpointerup = (e) => {
-      if (!draggingId) return;
-      const id = draggingId;
-      draggingId = null;
-      try { svgEl.releasePointerCapture(e.pointerId); } catch {}
-      if (!dragMoved) {
-        selectedNodeId = id;
-        renderSvg();
-        renderInspector();
+    const endPointer = (e) => {
+      if (draggingId) {
+        const id = draggingId;
+        draggingId = null;
+        stageEl?.classList.remove('grabbing');
+        try { svgEl.releasePointerCapture(e.pointerId); } catch {}
+        if (!dragMoved) {
+          selectedNodeId = id;
+          renderSvg();
+          renderInspector();
+        }
+        return;
+      }
+      if (isPanning) {
+        isPanning = false;
+        stageEl?.classList.remove('grabbing');
+        try { svgEl.releasePointerCapture(e.pointerId); } catch {}
       }
     };
+
+    svgEl.onpointerup = endPointer;
+    svgEl.onpointercancel = endPointer;
 
     svgEl.onpointerleave = () => {
       if (!draggingId && hoveredNodeId) {

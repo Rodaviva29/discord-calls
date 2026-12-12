@@ -1,4 +1,5 @@
 const config = require('../config/bot');
+const db = require('../db/database');
 
 class RateLimiter {
     constructor(client) {
@@ -59,6 +60,12 @@ class RateLimiter {
 
         if (recentCreations >= limits.maxPerMin) {
             console.log(`Rate limit reached for channel creations${guildId ? ` in guild ${guildId}` : ''}`);
+            if (guildId) {
+                db.logVoiceEvent(guildId, 'rate_limit_hit', {
+                    userId,
+                    meta: { reason: 'guild_max_per_min', recentCreations, limit: limits.maxPerMin }
+                });
+            }
             return false;
         }
 
@@ -132,6 +139,12 @@ class RateLimiter {
         const expiration = Date.now() + blacklistDurationMs;
         this.blacklist.set(key, expiration);
         console.log(`User ${userId} temporarily blacklisted for abuse${guildId ? ` in guild ${guildId}` : ''}`);
+        if (guildId) {
+            db.logVoiceEvent(guildId, 'user_blacklisted', {
+                userId,
+                meta: { durationMs: blacklistDurationMs, expiresAt: expiration, reason: 'anti_abuse_threshold' }
+            });
+        }
     }
 
     isBlacklisted(userId, guildId = null) {

@@ -314,6 +314,78 @@ async function handleApiRequest(req, res, urlObj, client) {
         return sendJson(res, 200, graph);
     }
 
+    // ---- Audit Logs & Rate Limits ----
+    if (pathname === '/api/logs' && method === 'GET') {
+        const requestedGuildId = urlObj.searchParams.get('guildId') || null;
+        if (requestedGuildId && !auth.canAccessGuild(allowedGuildIds, requestedGuildId)) {
+            return sendJson(res, 403, { error: 'Forbidden: you do not manage this server' });
+        }
+        const category = urlObj.searchParams.get('category') || '';
+        const search = urlObj.searchParams.get('search') || '';
+        const limit = Math.min(200, Math.max(1, Number.parseInt(urlObj.searchParams.get('limit') || '80', 10) || 80));
+        const offset = Math.max(0, Number.parseInt(urlObj.searchParams.get('offset') || '0', 10) || 0);
+
+        const audit = await db.listAuditLogs({
+            guildIds: allowedGuildIds,
+            guildId: requestedGuildId,
+            category,
+            search,
+            limit,
+            offset
+        });
+
+        const now = Date.now();
+        const activeBlacklist = [];
+        const rl = client?.channelManager?.rateLimiter;
+        if (rl?.blacklist) {
+            for (const [key, exp] of rl.blacklist) {
+                if (exp <= now) continue;
+                const sep = key.indexOf(':');
+                const gid = sep !== -1 ? key.slice(0, sep) : 'global';
+                const uid = sep !== -1 ? key.slice(sep + 1) : key;
+                if (requestedGuildId && gid !== requestedGuildId) continue;
+                if (!auth.canAccessGuild(allowedGuildIds, gid)) continue;
+                const g = client?.guilds?.cache?.get(gid);
+                const member = g?.members?.cache?.get(uid);
+                activeBlacklist.push({
+                    guildId: gid,
+                    guildName: g?.name || gid,
+                    userId: uid,
+                    userName: member?.displayName || uid,
+                    expiresAt: exp,
+                    remainingSec: Math.max(0, Math.ceil((exp - now) / 1000))
+                });
+            }
+        }
+
+        const rateLimitStats = [];
+        const guildEntries = client?.guilds?.cache
+            ? [...client.guilds.cache.entries()]
+            : [];
+        for (const [gid, g] of guildEntries) {
+            if (requestedGuildId && gid !== requestedGuildId) continue;
+            if (!auth.canAccessGuild(allowedGuildIds, gid)) continue;
+            const st = client.getGuildState(gid);
+            const maxPerMin = st?.settings?.rateMaxPerMin ?? 10;
+            const userCooldownMs = st?.settings?.rateUserCooldownMs ?? 10000;
+            const prefix = `${gid}:`;
+            const recentCreations = client?.rateLimits?.channelCreations
+                ? [...client.rateLimits.channelCreations.entries()]
+                    .filter(([k, ts]) => k.startsWith(prefix) && (now - ts < 60000)).length
+                : 0;
+            rateLimitStats.push({
+                guildId: gid,
+                guildName: g.name,
+                recentCreations,
+                maxPerMin,
+                userCooldownMs,
+                activeBlacklisted: activeBlacklist.filter(b => b.guildId === gid).length
+            });
+        }
+
+        return sendJson(res, 200, { ...audit, activeBlacklist, rateLimitStats });
+    }
+
     // ---- Recordings List ----
     if (pathname === '/api/recordings' && method === 'GET') {
         const requestedGuildId = urlObj.searchParams.get('guildId') || null;
@@ -363,6 +435,11 @@ async function handleApiRequest(req, res, urlObj, client) {
                     if (fs.existsSync(full)) fs.unlinkSync(full);
                 } catch {}
             }
+            db.logVoiceEvent(rec.guild_id, 'recording_deleted', {
+                userId: session.discordUserId || null,
+                channelId: rec.channel_id || null,
+                meta: { actor: session.user?.name || 'Web Panel', recordingId: recId, title: rec.title }
+            });
             return sendJson(res, 200, { ok: true });
         }
 
@@ -737,6 +814,9 @@ async function handleApiRequest(req, res, urlObj, client) {
                         ...(s.skeletonMinAvailable !== undefined ? { skeletonMinAvailable: Math.min(5, Math.max(1, Number(s.skeletonMinAvailable) || 1)) } : {}),
                         ...(s.skeletonMaxPerTemplate !== undefined ? { skeletonMaxPerTemplate: Math.min(30, Math.max(1, Number(s.skeletonMaxPerTemplate) || 10)) } : {}),
                         ...(s.skeletonDeleteDelayMs !== undefined ? { skeletonDeleteDelayMs: Math.min(60000, Math.max(1000, Number(s.skeletonDeleteDelayMs) || 3000)) } : {}),
+                        ...(s.skeletonNameFormat !== undefined && String(s.skeletonNameFormat).includes('{baseName}')
+                            ? { skeletonNameFormat: String(s.skeletonNameFormat).trim().slice(0, 80) }
+                            : {}),
                         ...(s.rateMaxPerMin !== undefined ? { rateMaxPerMin: Math.min(60, Math.max(1, Number(s.rateMaxPerMin) || 10)) } : {}),
                         ...(s.rateUserCooldownMs !== undefined ? { rateUserCooldownMs: Math.min(120000, Math.max(1000, Number(s.rateUserCooldownMs) || 10000)) } : {}),
                         ...(s.rateGlobalCooldownMs !== undefined ? { rateGlobalCooldownMs: Math.min(30000, Math.max(500, Number(s.rateGlobalCooldownMs) || 2000)) } : {}),
@@ -745,6 +825,15 @@ async function handleApiRequest(req, res, urlObj, client) {
                 }
 
                 await db.saveGuildConfig(guildId, current);
+                db.logVoiceEvent(guildId, 'config_updated', {
+                    userId: session.discordUserId || null,
+                    meta: {
+                        actor: session.user?.name || 'Web Panel',
+                        language: current.language,
+                        storageMode: current.recordingStorage?.mode,
+                        skeletonNameFormat: current.settings?.skeletonNameFormat
+                    }
+                });
 
                 // Apply live into bot state
                 if (client?.getGuildState) {
@@ -832,6 +921,10 @@ async function handleApiRequest(req, res, urlObj, client) {
         if (delBl && method === 'DELETE') {
             const userId = decodeURIComponent(delBl[1]);
             client?.channelManager?.rateLimiter?.removeFromBlacklist(userId, guildId);
+            db.logVoiceEvent(guildId, 'user_unbanned', {
+                userId,
+                meta: { actor: session.user?.name || 'Web Panel' }
+            });
             return sendJson(res, 200, { ok: true });
         }
 

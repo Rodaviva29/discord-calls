@@ -41,6 +41,7 @@ client.getGuildState = function (guildId) {
                 skeletonMinAvailable: config.skeleton.minAvailableChannels,
                 skeletonMaxPerTemplate: config.skeleton.maxChannelsPerTemplate,
                 skeletonDeleteDelayMs: config.skeleton.deleteDelayMs,
+                skeletonNameFormat: config.skeleton.channelNameFormat,
                 rateMaxPerMin: config.rateLimit.maxChannelCreationsPerMinute,
                 rateUserCooldownMs: config.rateLimit.userCooldownMs,
                 rateGlobalCooldownMs: config.rateLimit.globalCooldownMs,
