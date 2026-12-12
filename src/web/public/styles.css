@@ -431,8 +431,8 @@ body {
   flex-shrink: 0;
 }
 .profile-avatar-wrap.lg {
-  width: 42px;
-  height: 42px;
+  width: 38px;
+  height: 38px;
 }
 .profile-avatar-wrap .user-avatar {
   width: 100%;
@@ -449,7 +449,7 @@ body {
   color: var(--text-primary);
 }
 .profile-avatar-wrap.lg .user-avatar {
-  font-size: 15px;
+  font-size: 14px;
 }
 .profile-online-dot {
   position: absolute;
@@ -464,22 +464,23 @@ body {
 .profile-popover {
   position: absolute;
   left: 0;
+  right: 0;
   bottom: calc(100% + 10px);
-  width: 274px;
+  width: 100%;
   background: var(--surface);
   border: 1px solid var(--hairline-strong);
-  border-radius: 16px;
-  padding: 15px;
+  border-radius: 14px;
+  padding: 13px 12px;
   box-shadow: 0 20px 50px -12px rgba(0, 0, 0, 0.7), var(--btn-highlight);
   z-index: 80;
   display: flex;
   flex-direction: column;
-  gap: 13px;
+  gap: 12px;
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
-  transform: translateY(8px) scale(0.96);
-  transform-origin: bottom left;
+  transform: translateY(8px) scale(0.97);
+  transform-origin: bottom center;
   transition: opacity 180ms var(--ease), transform 200ms var(--ease), visibility 0s linear 200ms;
 }
 .profile-popover.open {
@@ -495,9 +496,10 @@ body {
 .profile-pop-head {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 .profile-pop-identity {
+  flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -505,7 +507,7 @@ body {
 }
 .profile-pop-name {
   font-family: var(--font-display);
-  font-size: 15.5px;
+  font-size: 15px;
   color: var(--text-primary);
   line-height: 1.15;
   white-space: nowrap;
@@ -515,21 +517,21 @@ body {
 .profile-pop-sub {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   min-width: 0;
 }
 .profile-role-pill {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   color: var(--text-secondary);
-  padding: 1px 8px;
+  padding: 1px 7px;
   border-radius: 99px;
   border: 1px solid var(--hairline-strong);
   background: var(--raised);
   flex-shrink: 0;
 }
 .profile-guild-name {
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -550,13 +552,14 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   min-height: 32px;
 }
 .profile-pop-label {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--text-secondary);
+  white-space: nowrap;
 }
 .pop-seg {
   position: relative;
@@ -567,6 +570,7 @@ body {
   border-radius: 10px;
   background: var(--bg);
   border: 1px solid var(--hairline);
+  flex-shrink: 0;
 }
 .pop-seg-indicator {
   position: absolute;
@@ -585,8 +589,8 @@ body {
   position: relative;
   z-index: 1;
   height: 26px;
-  min-width: 30px;
-  padding: 0 8px;
+  min-width: 28px;
+  padding: 0 7px;
   border-radius: 7px;
   border: 1px solid transparent;
   background: transparent !important;
@@ -1203,22 +1207,22 @@ button:hover .jigg-bonus-sign-out {
   color: var(--text-muted);
 }
 
-/* Call Chat Workspace (.chat-*) — Centered Taller Multi-Session Layout */
+/* Call Chat Workspace (.chat-*) — Full-width Page, Vertically Centered Chat Card */
 .chat-page-wrap {
   width: 100%;
-  max-width: 1080px;
-  margin: 0 auto;
+  flex: 1;
   display: flex;
   flex-direction: column;
   gap: 20px;
+  min-height: 0;
 }
 .chat-workspace {
   display: grid;
   grid-template-columns: 248px minmax(0, 1fr);
   gap: 16px;
-  min-height: 680px;
-  height: calc(100vh - 180px);
-  max-height: 920px;
+  width: 100%;
+  height: clamp(520px, calc(100vh - 250px), 780px);
+  margin: auto 0;
 }
 
 /* Custom Multi-Select Dropdown (.cmultiselect) */
@@ -1483,7 +1487,7 @@ button:hover .jigg-bonus-sign-out {
   border: 1px solid var(--hairline);
   border-radius: 14px;
   box-shadow: var(--shadow-card);
-  min-height: 540px;
+  min-height: 0;
   height: 100%;
   overflow: hidden;
 }
