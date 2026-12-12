@@ -258,74 +258,44 @@
     let selectedNodeId = rawNodes[0]?.id || null;
     let hoveredNodeId = null;
 
-    const width = compact ? 860 : 1040;
-    const height = compact ? 440 : 580;
-    const cx = width / 2;
-    const cy = height / 2;
-
-    // Sector-based initial placement by node type so categories stay visually grouped
-    const pos = new Map();
+    // Clean 4-column structured knowledge graph layout (Speakers -> Calls -> Topics -> Decisions & Bookmarks)
+    // Guarantees zero overlapping labels while still supporting drag-to-reposition on every node.
     const byType = new Map();
     for (const n of rawNodes) {
       if (!byType.has(n.type)) byType.set(n.type, []);
       byType.get(n.type).push(n);
     }
 
-    const sectorConfig = {
-      call: { rx: compact ? 0 : 145, ry: compact ? 0 : 90, a0: -Math.PI / 2, span: Math.PI * 2 },
-      speaker: { rx: compact ? 270 : 390, ry: compact ? 145 : 210, a0: -Math.PI * 0.85, span: Math.PI * 0.5 },
-      topic: { rx: compact ? 310 : 410, ry: compact ? 155 : 220, a0: -Math.PI * 0.28, span: Math.PI * 0.56 },
-      decision: { rx: compact ? 290 : 395, ry: compact ? 160 : 225, a0: Math.PI * 0.36, span: Math.PI * 0.42 },
-      bookmark: { rx: compact ? 285 : 390, ry: compact ? 155 : 220, a0: Math.PI * 0.86, span: Math.PI * 0.44 }
-    };
+    const columns = [
+      { key: 'speakers', title: 'Speakers', nodes: byType.get('speaker') || [] },
+      { key: 'calls', title: 'Calls', nodes: byType.get('call') || [] },
+      { key: 'topics', title: 'Topics', nodes: byType.get('topic') || [] },
+      { key: 'outcomes', title: 'Decisions & Bookmarks', nodes: [...(byType.get('decision') || []), ...(byType.get('bookmark') || [])] }
+    ].filter(col => col.nodes.length > 0);
 
-    for (const [type, list] of byType) {
-      const cfg = sectorConfig[type] || { rx: 320, ry: 180, a0: 0, span: Math.PI * 2 };
-      list.forEach((node, idx) => {
-        if (list.length === 1 && cfg.rx === 0) {
-          pos.set(node.id, { x: cx, y: cy });
-          return;
-        }
-        const t = list.length === 1 ? 0.5 : idx / (cfg.span >= Math.PI * 1.9 ? list.length : Math.max(1, list.length - 1));
-        const angle = cfg.a0 + t * cfg.span;
-        pos.set(node.id, {
-          x: cx + Math.cos(angle) * cfg.rx,
-          y: cy + Math.sin(angle) * cfg.ry
-        });
+    const maxColCount = Math.max(1, ...columns.map(c => c.nodes.length));
+    const width = Math.max(compact ? 740 : 860, columns.length * 215);
+    const height = Math.max(compact ? 360 : 440, maxColCount * 76 + 70);
+
+    const pos = new Map();
+    const padX = 110;
+    const usableW = Math.max(1, width - padX * 2);
+    const colXs = columns.map((_, idx) =>
+      columns.length === 1 ? width / 2 : padX + (idx / (columns.length - 1)) * usableW
+    );
+
+    columns.forEach((col, colIdx) => {
+      const x = colXs[colIdx];
+      const topPad = 56;
+      const bottomPad = 42;
+      const usableH = Math.max(1, height - topPad - bottomPad);
+      col.nodes.forEach((node, rowIdx) => {
+        const y = col.nodes.length === 1
+          ? topPad + usableH / 2
+          : topPad + (rowIdx / (col.nodes.length - 1)) * usableH;
+        pos.set(node.id, { x, y });
       });
-    }
-
-    // Box-aware collision resolution so node shapes and 22-char labels NEVER overlap
-    const boxW = 162;
-    const boxH = 60;
-    for (let iter = 0; iter < 90; iter++) {
-      for (let i = 0; i < rawNodes.length; i++) {
-        for (let j = i + 1; j < rawNodes.length; j++) {
-          const a = pos.get(rawNodes[i].id);
-          const b = pos.get(rawNodes[j].id);
-          const dx = b.x - a.x;
-          const dy = b.y - a.y;
-          const ox = boxW - Math.abs(dx);
-          const oy = boxH - Math.abs(dy);
-          if (ox > 0 && oy > 0) {
-            if (ox < oy) {
-              const push = (ox / 2 + 1) * (dx >= 0 ? 1 : -1);
-              a.x -= push;
-              b.x += push;
-            } else {
-              const push = (oy / 2 + 1) * (dy >= 0 ? 1 : -1);
-              a.y -= push;
-              b.y += push;
-            }
-          }
-        }
-      }
-      for (const n of rawNodes) {
-        const p = pos.get(n.id);
-        p.x = Math.max(88, Math.min(width - 88, p.x));
-        p.y = Math.max(36, Math.min(height - 46, p.y));
-      }
-    }
+    });
 
     const adj = new Map();
     for (const n of rawNodes) adj.set(n.id, new Set());
@@ -380,35 +350,41 @@
       const focusId = hoveredNodeId || selectedNodeId;
       const focusNeighbors = focusId ? (adj.get(focusId) || new Set()) : new Set();
 
+      const colHeadersHtml = columns.map((col, idx) =>
+        `<text x="${colXs[idx].toFixed(1)}" y="22" text-anchor="middle" fill="var(--text-muted)" font-size="11" font-weight="500">${esc(col.title)}</text>`
+      ).join('');
+
       const edgesHtml = rawEdges.map(e => {
         const a = pos.get(e.source);
         const b = pos.get(e.target);
         if (!a || !b) return '';
         const bothVisible = visibleSet.has(e.source) && visibleSet.has(e.target);
         const isConnected = focusId && (e.source === focusId || e.target === focusId);
-        const opacity = isConnected ? 0.85 : bothVisible ? 0.22 : 0.05;
+        const opacity = isConnected ? 0.85 : bothVisible ? 0.2 : 0.04;
         const dash = e.relation === 'bookmarked' || e.relation === 'marked' ? 'stroke-dasharray="3 3"' : '';
-        return `<line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}" stroke="var(--text-primary)" stroke-opacity="${opacity}" stroke-width="${isConnected ? 1.6 : 1}" ${dash} />`;
+        const dx = (b.x - a.x) * 0.45;
+        const d = `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} C ${(a.x + dx).toFixed(1)} ${a.y.toFixed(1)}, ${(b.x - dx).toFixed(1)} ${b.y.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+        return `<path d="${d}" fill="none" stroke="var(--text-primary)" stroke-opacity="${opacity}" stroke-width="${isConnected ? 1.6 : 1}" ${dash} />`;
       }).join('');
 
       const nodesHtml = rawNodes.map(n => {
         const p = pos.get(n.id);
         const meta = typeMeta[n.type] || typeMeta.topic;
-        const r = Math.min(18, meta.radius + Math.min(4, Math.floor((n.weight || 1) / 2)));
+        const r = Math.min(16, meta.radius + Math.min(3, Math.floor((n.weight || 1) / 2)));
         const isSelected = n.id === selectedNodeId;
         const isNeighbor = focusId ? (n.id === focusId || focusNeighbors.has(n.id)) : true;
         const inFilter = visibleSet.has(n.id);
         const opacity = !inFilter ? 0.14 : (focusId && !isNeighbor ? 0.35 : 1);
-        const shortLabel = n.label.length > 22 ? `${n.label.slice(0, 20)}…` : n.label;
+        const shortLabel = n.label.length > 24 ? `${n.label.slice(0, 22)}…` : n.label;
         return `
           <g class="kg-node" data-node-id="${esc(n.id)}" transform="translate(${p.x.toFixed(1)},${p.y.toFixed(1)})" style="opacity:${opacity};cursor:grab">
             ${renderNodeShape(n, r, isSelected, isNeighbor)}
-            <text y="${r + 14}" text-anchor="middle" fill="var(--text-primary)" font-size="11" font-weight="${isSelected ? 500 : 400}">${esc(shortLabel)}</text>
+            <text y="${r + 15}" text-anchor="middle" fill="var(--text-primary)" font-size="11.5" font-weight="${isSelected ? 500 : 400}">${esc(shortLabel)}</text>
           </g>
         `;
       }).join('');
 
-      svgEl.innerHTML = `<g class="kg-edges">${edgesHtml}</g><g class="kg-nodes">${nodesHtml}</g>`;
+      svgEl.innerHTML = `<g class="kg-headers">${colHeadersHtml}</g><g class="kg-edges">${edgesHtml}</g><g class="kg-nodes">${nodesHtml}</g>`;
     }
 
     function renderInspector() {
