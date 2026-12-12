@@ -702,6 +702,150 @@
     renderInspector();
   }
 
+  // ---- Living Animated ASCII Banner (Wave + Typography Wordmark) ----
+  function mountAsciiFooter() {
+    const stage = document.getElementById('footerAsciiStage');
+    const waveEl = document.getElementById('footerAsciiWave');
+    const wordEl = document.getElementById('footerAsciiWordmark');
+    if (!stage || !waveEl || !wordEl) return;
+
+    const cols = 108;
+    const wordRows = 13;
+    const waveRows = 4;
+    const ramp = ' .:-=+*#%@';
+    const wordRamp = ' .,:;+=*#%8@$';
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    let mask = new Float32Array(cols * wordRows);
+    let hoverX = -1;
+    let hoverY = -1;
+    let isVisible = true;
+    let rafId = null;
+
+    function buildWordMask() {
+      const c = document.createElement('canvas');
+      c.width = cols * 4;
+      c.height = wordRows * 6;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.fillStyle = '#fff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = `700 ${Math.round(c.height * 0.78)}px "Cal Sans", "Inter", sans-serif`;
+      ctx.fillText('Discord Calls', c.width / 2, c.height / 2 + 2);
+
+      const img = ctx.getImageData(0, 0, c.width, c.height).data;
+      const next = new Float32Array(cols * wordRows);
+      const cellW = c.width / cols;
+      const cellH = c.height / wordRows;
+      for (let y = 0; y < wordRows; y++) {
+        for (let x = 0; x < cols; x++) {
+          let sum = 0;
+          let cnt = 0;
+          const x0 = Math.floor(x * cellW);
+          const y0 = Math.floor(y * cellH);
+          const x1 = Math.max(x0 + 1, Math.floor((x + 1) * cellW));
+          const y1 = Math.max(y0 + 1, Math.floor((y + 1) * cellH));
+          for (let py = y0; py < y1; py++) {
+            for (let px = x0; px < x1; px++) {
+              sum += img[(py * c.width + px) * 4] / 255;
+              cnt++;
+            }
+          }
+          next[y * cols + x] = cnt ? sum / cnt : 0;
+        }
+      }
+      mask = next;
+    }
+
+    function renderFrame(t) {
+      // 1. Flowing monochrome ASCII audio-wave strip
+      let waveOut = '';
+      for (let y = 0; y < waveRows; y++) {
+        const ny = (y / (waveRows - 1)) * 2 - 1;
+        for (let x = 0; x < cols; x++) {
+          const nx = x / cols;
+          const env = Math.sin(nx * Math.PI);
+          const w1 = Math.sin(nx * 14 - t * 2.2) * 0.55;
+          const w2 = Math.cos(nx * 29 + t * 1.6) * 0.3;
+          const w3 = Math.sin(nx * 53 - t * 3.1) * 0.15;
+          const amp = Math.abs(w1 + w2 + w3) * env;
+          const dist = Math.max(0, amp - Math.abs(ny) * 0.85);
+          const idx = Math.min(ramp.length - 1, Math.max(0, Math.floor(dist * ramp.length * 1.45)));
+          waveOut += ramp[idx];
+        }
+        if (y < waveRows - 1) waveOut += '\n';
+      }
+      waveEl.textContent = waveOut;
+
+      // 2. Shimmering "Discord Calls" dense ASCII wordmark
+      let wordOut = '';
+      for (let y = 0; y < wordRows; y++) {
+        for (let x = 0; x < cols; x++) {
+          const base = mask[y * cols + x];
+          if (base < 0.12) {
+            wordOut += ' ';
+            continue;
+          }
+          const shimmer = 0.5 + 0.5 * Math.sin(x * 0.18 - t * 2.4 + y * 0.45);
+          let boost = 0;
+          if (hoverX >= 0) {
+            const d = Math.hypot((x - hoverX) * 0.5, y - hoverY);
+            if (d < 8) boost = (1 - d / 8) * 0.45;
+          }
+          const val = Math.min(1, base * (0.68 + shimmer * 0.32) + boost);
+          const idx = Math.min(wordRamp.length - 1, Math.max(1, Math.floor(val * (wordRamp.length - 1))));
+          wordOut += wordRamp[idx];
+        }
+        if (y < wordRows - 1) wordOut += '\n';
+      }
+      wordEl.textContent = wordOut;
+    }
+
+    stage.addEventListener('pointermove', (e) => {
+      const rect = wordEl.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        hoverX = ((e.clientX - rect.left) / rect.width) * cols;
+        hoverY = ((e.clientY - rect.top) / rect.height) * wordRows;
+      }
+    });
+    stage.addEventListener('pointerleave', () => {
+      hoverX = -1;
+      hoverY = -1;
+    });
+
+    if (typeof IntersectionObserver !== 'undefined') {
+      const io = new IntersectionObserver((entries) => {
+        isVisible = entries[0]?.isIntersecting ?? true;
+      }, { threshold: 0.05 });
+      io.observe(stage);
+    }
+
+    buildWordMask();
+    document.fonts?.ready?.then(() => {
+      buildWordMask();
+      renderFrame(0);
+    });
+
+    if (reduced) {
+      renderFrame(0);
+      return;
+    }
+
+    let last = 0;
+    const loop = (now) => {
+      if (isVisible && now - last >= 55) {
+        last = now;
+        renderFrame(now / 1000);
+      }
+      rafId = requestAnimationFrame(loop);
+    };
+    renderFrame(0);
+    rafId = requestAnimationFrame(loop);
+    stage._stopAscii = () => cancelAnimationFrame(rafId);
+  }
+
   window.DCUI = {
     icon,
     esc,
@@ -711,6 +855,7 @@
     enhanceSelects,
     enhanceSlidingGroups,
     mountKnowledgeGraph,
+    mountAsciiFooter,
     isSoundEnabled,
     setSoundEnabled
   };

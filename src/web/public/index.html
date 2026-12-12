@@ -110,7 +110,7 @@
             <button id="themeToggle" class="dock-btn" type="button" title="Switch light / dark theme" aria-label="Switch theme">
               <jigg-icon name="weather-moon" variant="outline" size="16" animate="hover"></jigg-icon>
             </button>
-            <button id="soundToggle" class="dock-btn" type="button" title="Toggle Jiggicons hover SFX" aria-label="Toggle icon sound">
+            <button id="soundToggle" class="dock-btn" type="button" title="Icon sounds muted" aria-label="Icon sounds">
               <jigg-icon name="bell" variant="outline" size="16" animate="hover"></jigg-icon>
             </button>
             <button id="logoutBtn" class="dock-btn hidden" type="button" title="Sign out" aria-label="Sign out">
@@ -127,35 +127,25 @@
       <div id="viewRoot" class="content"></div>
 
       <footer class="site-footer">
-        <div class="footer-grid">
-          <div class="footer-brand-col">
-            <div class="footer-brand-line">
-              <img src="/logo.png" alt="Discord Calls" class="footer-logo" />
-              <div>
-                <div class="footer-title">Discord Calls</div>
-                <div class="footer-sub">Dynamic voice channels &amp; AI call intelligence</div>
-              </div>
-            </div>
-            <div class="footer-links">
-              <a href="#/overview">Overview</a>
-              <a href="#/recordings">Recordings</a>
-              <a href="#/knowledge">Knowledge graph</a>
-              <a href="#/bookmarks">Bookmarks</a>
-              <a href="https://github.com/Rodaviva29/discord-calls" target="_blank" rel="noopener">GitHub</a>
+        <div class="footer-ascii-stage" id="footerAsciiStage">
+          <pre id="footerAsciiWave" class="footer-ascii-wave" aria-hidden="true"></pre>
+          <pre id="footerAsciiWordmark" class="footer-ascii-wordmark" aria-label="Discord Calls"></pre>
+        </div>
+        <div class="footer-bottom-bar">
+          <div class="footer-brand-line">
+            <img src="/logo.png" alt="Discord Calls" class="footer-logo" />
+            <div>
+              <div class="footer-title">Discord Calls</div>
+              <div class="footer-sub">Dynamic voice channels &amp; AI call intelligence</div>
             </div>
           </div>
-
-          <div class="footer-mascot-col">
-            <pre class="ascii-art" aria-hidden="true">          .-----------.
-        .'  .-------.  '.
-       /   /  ^   ^  \   \
-      |== |   \___/   | ==|
-      |==  \         /  ==|
-       \    '---+---'    /
-        '._     |     _.'
-           '----+----'
-     ---  . : | : .  ---
-         Discord Calls</pre>
+          <div class="footer-links">
+            <a href="#/overview">Overview</a>
+            <a href="#/recordings">Recordings</a>
+            <a href="#/knowledge">Knowledge graph</a>
+            <a href="#/bookmarks">Bookmarks</a>
+            <a href="#/logs">Audit logs</a>
+            <a href="https://github.com/Rodaviva29/discord-calls" target="_blank" rel="noopener">GitHub</a>
           </div>
         </div>
       </footer>
