@@ -232,6 +232,48 @@
     root.querySelectorAll('select.select').forEach(enhanceSelect);
   }
 
+  // ---- Smooth Sliding Pill Indicators for .segmented & .subtabs ----
+  function attachSlider(container, itemSelector, indicatorClass) {
+    if (!container) return;
+    let ind = container.querySelector(`.${indicatorClass}`);
+    if (!ind) {
+      ind = document.createElement('div');
+      ind.className = indicatorClass;
+      container.prepend(ind);
+    }
+
+    const sync = (instant = false) => {
+      const active = container.querySelector(`${itemSelector}.active`);
+      if (!active) {
+        ind.style.opacity = '0';
+        return;
+      }
+      if (instant) ind.style.transition = 'none';
+      ind.style.opacity = '1';
+      ind.style.width = `${active.offsetWidth}px`;
+      ind.style.transform = `translate3d(${active.offsetLeft}px, 0, 0)`;
+      if (indicatorClass === 'subtab-indicator') {
+        ind.style.top = `${active.offsetTop}px`;
+      }
+      if (instant) {
+        ind.getBoundingClientRect();
+        ind.style.transition = '';
+      }
+    };
+
+    container._syncIndicator = sync;
+    requestAnimationFrame(() => sync(true));
+  }
+
+  function enhanceSlidingGroups(root = document) {
+    root.querySelectorAll('.segmented').forEach(el => attachSlider(el, '.filter-btn', 'seg-indicator'));
+    root.querySelectorAll('.subtabs').forEach(el => attachSlider(el, '.subtab', 'subtab-indicator'));
+  }
+
+  window.addEventListener('resize', () => {
+    document.querySelectorAll('.segmented, .subtabs').forEach(el => el._syncIndicator?.(true));
+  });
+
   // ---- Interactive Monochrome Call Knowledge Graph ----
   function mountKnowledgeGraph(container, graphData, options = {}) {
     const rawNodes = graphData?.nodes || [];
@@ -563,6 +605,7 @@
     checkboxHtml,
     enhanceSelect,
     enhanceSelects,
+    enhanceSlidingGroups,
     mountKnowledgeGraph,
     isSoundEnabled,
     setSoundEnabled

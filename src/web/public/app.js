@@ -633,7 +633,7 @@
           </div>
         </div>
         <div class="split-2-1">
-          <div>${renderDailyChartSvg(analytics.daily, state.chartMetric)}</div>
+          <div id="dailyChartHost">${renderDailyChartSvg(analytics.daily, state.chartMetric)}</div>
           <div class="aside-col">
             <h3 class="head-with-icon">${UI.icon('trophy', { size: 15 })}<span>Top speakers</span></h3>
             ${speakersHtml}
@@ -681,11 +681,30 @@
     $('viewAllBookmarksBtn').onclick = () => navigate('bookmarks');
     $('openGraphBtn').onclick = () => navigate('knowledge');
     document.querySelectorAll('[data-open-live]').forEach(btn => { btn.onclick = () => navigate('live'); });
+    UI.enhanceSlidingGroups($('viewRoot'));
     document.querySelectorAll('[data-metric]').forEach(btn => {
-      btn.onclick = () => { state.chartMetric = btn.dataset.metric; renderOverview(); };
+      btn.onclick = () => {
+        state.chartMetric = btn.dataset.metric;
+        const seg = btn.closest('.segmented');
+        seg?.querySelectorAll('[data-metric]').forEach(b => b.classList.toggle('active', b === btn));
+        seg?._syncIndicator?.();
+        const host = $('dailyChartHost');
+        if (host) {
+          host.innerHTML = renderDailyChartSvg(analytics.daily, state.chartMetric);
+          bindChartTooltips(host);
+        }
+      };
     });
     document.querySelectorAll('[data-days]').forEach(btn => {
-      btn.onclick = () => { state.chartDays = Number(btn.dataset.days); renderOverview(); };
+      btn.onclick = () => {
+        const nextDays = Number(btn.dataset.days);
+        if (nextDays === state.chartDays) return;
+        state.chartDays = nextDays;
+        const seg = btn.closest('.segmented');
+        seg?.querySelectorAll('[data-days]').forEach(b => b.classList.toggle('active', b === btn));
+        seg?._syncIndicator?.();
+        setTimeout(() => renderOverview(), 190);
+      };
     });
     document.querySelectorAll('[data-open-rec]').forEach(el => {
       el.onclick = () => navigate('recording-detail', el.dataset.openRec);
@@ -1263,14 +1282,24 @@
       navigate('recordings');
     };
 
-    // Sub-tab switcher
+    // Sub-tab switcher with smooth sliding pill & panel transition
+    UI.enhanceSlidingGroups($('viewRoot'));
+    const subtabsBar = document.querySelector('.subtabs');
     document.querySelectorAll('[data-rec-tab]').forEach(btn => {
       btn.onclick = () => {
         state.selectedRecordingTab = btn.dataset.recTab;
         document.querySelectorAll('[data-rec-tab]').forEach(b => b.classList.toggle('active', b === btn));
-        $('recTabReport').classList.toggle('hidden', state.selectedRecordingTab !== 'report');
-        $('recTabGraph').classList.toggle('hidden', state.selectedRecordingTab !== 'graph');
-        $('recTabEditor').classList.toggle('hidden', state.selectedRecordingTab !== 'editor');
+        subtabsBar?._syncIndicator?.();
+        const panels = { report: $('recTabReport'), graph: $('recTabGraph'), editor: $('recTabEditor') };
+        for (const [k, el] of Object.entries(panels)) {
+          const active = k === state.selectedRecordingTab;
+          el.classList.toggle('hidden', !active);
+          if (active) {
+            el.classList.remove('tab-panel-anim');
+            el.offsetWidth;
+            el.classList.add('tab-panel-anim');
+          }
+        }
         if (state.selectedRecordingTab === 'graph' && !$('callKgHost').dataset.mounted) {
           $('callKgHost').dataset.mounted = '1';
           UI.mountKnowledgeGraph($('callKgHost'), buildSingleCallGraphData(rec), {
@@ -1535,19 +1564,24 @@
       const barsHtml = activity.map((v, i) => {
         const tMid = (i + 0.5) * barSize;
         const inSel = editorState.ranges.some(r => tMid >= r.start && tMid <= r.end);
-        const hPct = Math.max(12, Math.round((v / maxAct) * 100));
-        return `<div class="editor-bar ${inSel ? 'in-range' : ''}" style="height:${hPct}%"></div>`;
+        const hPct = Math.max(14, Math.round((v / maxAct) * 100));
+        return `<div class="editor-bar ${inSel ? 'in-range' : ''}" data-bar-mid="${tMid.toFixed(2)}" style="height:${hPct}%"></div>`;
       }).join('');
 
-      const selectionsHtml = editorState.ranges.map((r, idx) => {
+      const bmPinsHtml = markers.map(m => {
+        const l = Math.min(99, Math.max(1, ((Number(m.timestamp_sec) || 0) / dur) * 100));
+        return `<div class="editor-bm-pin" style="left:${l.toFixed(2)}%" title="${esc(m.timestamp_str)} — ${esc(m.label)}"></div>`;
+      }).join('');
+
+      const activeL = (active.start / dur) * 100;
+      const activeW = Math.max(1, ((active.end - active.start) / dur) * 100);
+      const activeR = Math.min(100, activeL + activeW);
+
+      const ghostSelectionsHtml = editorState.ranges.map((r, idx) => {
+        if (idx === editorState.activeIdx) return '';
         const l = (r.start / dur) * 100;
-        const w = Math.max(0.8, ((r.end - r.start) / dur) * 100);
-        const isAct = idx === editorState.activeIdx;
-        return `
-          <div class="editor-selection" style="left:${l.toFixed(2)}%;width:${w.toFixed(2)}%;opacity:${isAct ? 1 : 0.65}"></div>
-          ${isAct ? `<div class="editor-handle" data-handle="start" style="left:${l.toFixed(2)}%" title="Drag start (${fmtSec(r.start)})"></div>
-                     <div class="editor-handle" data-handle="end" style="left:${(l + w).toFixed(2)}%" title="Drag end (${fmtSec(r.end)})"></div>` : ''}
-        `;
+        const w = Math.max(1, ((r.end - r.start) / dur) * 100);
+        return `<div class="editor-selection-ghost" data-select-range="${idx}" style="left:${l.toFixed(2)}%;width:${w.toFixed(2)}%" title="Clip ${idx + 1}: ${fmtSec(r.start)} – ${fmtSec(r.end)}"></div>`;
       }).join('');
 
       const presetButtons = [
@@ -1557,8 +1591,8 @@
           return `<button type="button" class="btn btn-secondary btn-sm" data-preset-start="${parsed.start}" data-preset-end="${parsed.end}">${UI.icon('folder', { size: 13 })}<span>${esc(tp.name)} (${fmtSec(parsed.start)}–${fmtSec(parsed.end)})</span></button>`;
         }),
         ...markers.map(m => {
-          const s = Math.max(0, (Number(m.timestamp_sec) || 0) - 30);
-          const e = Math.min(dur, (Number(m.timestamp_sec) || 0) + 30);
+          const s = Math.max(0, (Number(m.timestamp_sec) || 0) - 10);
+          const e = Math.min(dur, (Number(m.timestamp_sec) || 0) + 10);
           return `<button type="button" class="btn btn-secondary btn-sm" data-preset-start="${s}" data-preset-end="${e}">${UI.icon('bookmark', { size: 13 })}<span>${esc(m.timestamp_str)} ${esc(m.label.slice(0, 26))}</span></button>`;
         })
       ].filter(Boolean).join('');
@@ -1566,23 +1600,37 @@
       host.innerHTML = `
         <div class="stack" style="gap:16px">
           <div>
-            <div class="row-between" style="margin-bottom:8px">
-              <span class="field-label" style="margin:0">Drag the start/end handles on the waveform to select excerpt(s)</span>
-              <span class="tag mono">Selected: ${fmtSec(totalSelected)} across ${editorState.ranges.length} range(s)</span>
+            <div class="row-between" style="margin-bottom:10px">
+              <span class="field-label" style="margin:0">Drag handles to trim edges, or drag the highlighted window to move the clip</span>
+              <span class="tag tag-strong mono" id="edTotalBadge">Selected: ${fmtSec(totalSelected)} across ${editorState.ranges.length} range(s)</span>
             </div>
-            <div class="editor-timeline" id="editorTimeline">
-              <div class="editor-bars">${barsHtml}</div>
-              ${selectionsHtml}
-            </div>
-            <div class="row-between mono muted" style="font-size:11px;margin-top:6px">
-              <span>00:00</span><span>${fmtSec(dur * 0.25)}</span><span>${fmtSec(dur * 0.5)}</span><span>${fmtSec(dur * 0.75)}</span><span>${fmtSec(dur)}</span>
+            <div class="editor-stage">
+              <div class="editor-ruler mono">
+                <span>00:00</span><span>${fmtSec(dur * 0.25)}</span><span>${fmtSec(dur * 0.5)}</span><span>${fmtSec(dur * 0.75)}</span><span>${fmtSec(dur)}</span>
+              </div>
+              <div class="editor-timeline" id="editorTimeline">
+                <div class="editor-bars">${barsHtml}</div>
+                ${bmPinsHtml}
+                <div class="editor-mask editor-mask-left" id="edMaskL" style="width:${activeL.toFixed(2)}%"></div>
+                <div class="editor-mask editor-mask-right" id="edMaskR" style="width:${Math.max(0, 100 - activeR).toFixed(2)}%"></div>
+                ${ghostSelectionsHtml}
+                <div class="editor-selection" id="edActiveSel" style="left:${activeL.toFixed(2)}%;width:${activeW.toFixed(2)}%"></div>
+                <div class="editor-handle" id="edHandleStart" data-handle="start" style="left:${activeL.toFixed(2)}%">
+                  <div class="editor-handle-tip" id="edTipStart">${fmtSec(active.start)}</div>
+                  <div class="editor-handle-pill"><div class="editor-handle-grip"></div></div>
+                </div>
+                <div class="editor-handle" id="edHandleEnd" data-handle="end" style="left:${activeR.toFixed(2)}%">
+                  <div class="editor-handle-tip" id="edTipEnd">${fmtSec(active.end)}</div>
+                  <div class="editor-handle-pill"><div class="editor-handle-grip"></div></div>
+                </div>
+              </div>
             </div>
           </div>
 
           <div class="row-gap">
             ${editorState.ranges.map((r, i) => `
-              <div class="editor-range-chip ${i === editorState.activeIdx ? 'tag-strong' : ''}" data-select-range="${i}" style="cursor:pointer">
-                <span class="mono">Clip ${i + 1}: ${fmtSec(r.start)} – ${fmtSec(r.end)}</span>
+              <div class="editor-range-chip ${i === editorState.activeIdx ? 'active' : ''}" data-select-range="${i}" style="cursor:pointer">
+                <span class="mono" data-chip-label="${i}">Clip ${i + 1}: ${fmtSec(r.start)} – ${fmtSec(r.end)}</span>
                 ${editorState.ranges.length > 1 ? `<button type="button" class="btn btn-secondary btn-sm" style="height:22px;padding:0 6px" data-remove-range="${i}">${UI.icon('x', { size: 12 })}</button>` : ''}
               </div>
             `).join('')}
@@ -1643,14 +1691,49 @@
 
       UI.enhanceSelects(host);
 
-      // Drag handles on timeline
+      // 60fps smooth DOM drag updates (no innerHTML teardown during drag!)
       const tl = $('editorTimeline');
-      tl.querySelectorAll('.editor-handle').forEach(handle => {
+      const maskL = $('edMaskL');
+      const maskR = $('edMaskR');
+      const selEl = $('edActiveSel');
+      const hStart = $('edHandleStart');
+      const hEnd = $('edHandleEnd');
+      const tipStart = $('edTipStart');
+      const tipEnd = $('edTipEnd');
+      const totalBadge = $('edTotalBadge');
+      const chipLabel = host.querySelector(`[data-chip-label="${editorState.activeIdx}"]`);
+      const barEls = [...tl.querySelectorAll('.editor-bar')];
+
+      function syncDragVisuals() {
+        const cur = editorState.ranges[editorState.activeIdx];
+        const l = (cur.start / dur) * 100;
+        const r = (cur.end / dur) * 100;
+        const w = Math.max(1, r - l);
+        maskL.style.width = `${l.toFixed(2)}%`;
+        maskR.style.width = `${Math.max(0, 100 - r).toFixed(2)}%`;
+        selEl.style.left = `${l.toFixed(2)}%`;
+        selEl.style.width = `${w.toFixed(2)}%`;
+        hStart.style.left = `${l.toFixed(2)}%`;
+        hEnd.style.left = `${r.toFixed(2)}%`;
+        tipStart.textContent = fmtSec(cur.start);
+        tipEnd.textContent = fmtSec(cur.end);
+        $('edStartInput').value = fmtSec(cur.start);
+        $('edEndInput').value = fmtSec(cur.end);
+        if (chipLabel) chipLabel.textContent = `Clip ${editorState.activeIdx + 1}: ${fmtSec(cur.start)} – ${fmtSec(cur.end)}`;
+        const tot = Math.round(editorState.ranges.reduce((a, x) => a + Math.max(0, x.end - x.start), 0));
+        totalBadge.textContent = `Selected: ${fmtSec(tot)} across ${editorState.ranges.length} range(s)`;
+        for (const b of barEls) {
+          const mid = Number(b.dataset.barMid);
+          b.classList.toggle('in-range', editorState.ranges.some(x => mid >= x.start && mid <= x.end));
+        }
+      }
+
+      function attachEdgeDrag(handle, which) {
         handle.onpointerdown = (e) => {
           e.preventDefault();
           e.stopPropagation();
-          const which = handle.dataset.handle;
-          handle.setPointerCapture(e.pointerId);
+          handle.classList.add('dragging');
+          handle.setPointerCapture?.(e.pointerId);
           const onMove = (ev) => {
             const rect = tl.getBoundingClientRect();
             const ratio = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width));
@@ -1658,16 +1741,48 @@
             const cur = editorState.ranges[editorState.activeIdx];
             if (which === 'start') cur.start = Math.max(0, Math.min(cur.end - 2, sec));
             else cur.end = Math.min(dur, Math.max(cur.start + 2, sec));
-            renderEditor();
+            syncDragVisuals();
           };
           const onUp = () => {
+            handle.classList.remove('dragging');
             window.removeEventListener('pointermove', onMove);
             window.removeEventListener('pointerup', onUp);
+            renderEditor();
           };
           window.addEventListener('pointermove', onMove);
           window.addEventListener('pointerup', onUp);
         };
-      });
+      }
+
+      attachEdgeDrag(hStart, 'start');
+      attachEdgeDrag(hEnd, 'end');
+
+      // Drag the entire selected window left/right
+      selEl.onpointerdown = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        selEl.classList.add('dragging');
+        const rect = tl.getBoundingClientRect();
+        const cur = editorState.ranges[editorState.activeIdx];
+        const origStart = cur.start;
+        const span = cur.end - cur.start;
+        const startX = e.clientX;
+        const onMove = (ev) => {
+          const deltaSec = Math.round(((ev.clientX - startX) / rect.width) * dur);
+          const nextStart = Math.max(0, Math.min(dur - span, origStart + deltaSec));
+          cur.start = nextStart;
+          cur.end = nextStart + span;
+          syncDragVisuals();
+        };
+        const onUp = () => {
+          selEl.classList.remove('dragging');
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          renderEditor();
+        };
+        window.addEventListener('pointermove', onMove);
+        window.addEventListener('pointerup', onUp);
+      };
 
       $('edStartInput').onchange = (e) => {
         const cur = editorState.ranges[editorState.activeIdx];

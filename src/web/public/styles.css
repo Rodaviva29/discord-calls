@@ -49,6 +49,7 @@
 }
 
 * { box-sizing: border-box; margin: 0; padding: 0; }
+button, input, select, textarea { font-family: inherit; }
 
 body {
   font-family: var(--font-sans);
@@ -770,8 +771,9 @@ h3 { font-size: 13px; font-weight: 500; color: var(--text-secondary); margin-bot
 .sentiment-dot { cursor: pointer; transition: r 140ms var(--ease); }
 .sentiment-dot:hover { r: 6; }
 
-/* Segmented control pills */
+/* Segmented control pills with smooth sliding indicator */
 .segmented {
+  position: relative;
   display: inline-flex;
   align-items: center;
   background: var(--raised);
@@ -780,14 +782,29 @@ h3 { font-size: 13px; font-weight: 500; color: var(--text-secondary); margin-bot
   padding: 3px;
   gap: 2px;
 }
+.seg-indicator {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  border-radius: 6px;
+  background: var(--btn-primary-bg);
+  pointer-events: none;
+  z-index: 0;
+  transition: transform 240ms var(--ease), width 240ms var(--ease), opacity 160ms var(--ease);
+}
 .segmented .filter-btn {
+  position: relative;
+  z-index: 1;
   height: 28px;
   border: none;
-  background: transparent;
+  background: transparent !important;
   border-radius: 6px;
+  font-family: var(--font-sans);
+  transition: color 200ms var(--ease);
 }
+.segmented .filter-btn.mono { font-family: var(--font-mono); }
 .segmented .filter-btn.active {
-  background: var(--btn-primary-bg);
   color: var(--btn-primary-fg);
 }
 
@@ -1086,35 +1103,54 @@ mark.tr-hit {
   border-color: transparent;
 }
 
-/* Sub-tabs inside Recording Detail */
+/* Sub-tabs inside Recording Detail with smooth sliding indicator & breathing room */
 .subtabs {
+  position: relative;
   display: flex;
   gap: 6px;
   flex-wrap: wrap;
-  padding-bottom: 4px;
+  padding-bottom: 14px;
+  margin-bottom: 4px;
   border-bottom: 1px solid var(--hairline);
 }
+.subtab-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 36px;
+  border-radius: 9px;
+  background: var(--raised);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: var(--btn-highlight);
+  pointer-events: none;
+  z-index: 0;
+  transition: transform 250ms var(--ease), width 250ms var(--ease), top 250ms var(--ease), opacity 160ms var(--ease);
+}
 .subtab {
-  height: 34px;
+  position: relative;
+  z-index: 1;
+  height: 36px;
   padding: 0 14px;
-  border-radius: 8px;
+  border-radius: 9px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 13px;
+  font-family: var(--font-sans);
+  font-size: 13.5px;
   font-weight: 400;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   cursor: pointer;
-  transition: background-color 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
+  transition: color 180ms var(--ease);
 }
-.subtab:hover { background: var(--raised); color: var(--text-primary); }
+.subtab:hover { color: var(--text-primary); }
 .subtab.active {
-  background: var(--raised);
   color: var(--text-primary);
   font-weight: 500;
-  border-color: var(--hairline);
+}
+.tab-panel-anim {
+  animation: fadeSlideIn 200ms var(--ease);
 }
 
 /* Call Knowledge Graph (.kg-*) */
@@ -1202,76 +1238,181 @@ mark.tr-hit {
 .shape-diamond { transform: rotate(45deg); width: 7px; height: 7px; border-radius: 1px; }
 .shape-square { border-radius: 1.5px; }
 
-/* Recording Editor (.editor-*) */
+/* Recording Editor (.editor-*) — Pro tactile multi-range trimmer */
+.editor-stage {
+  background: var(--bg);
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  padding: 28px 16px 14px;
+  position: relative;
+}
+.editor-ruler {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+  padding: 0 2px;
+}
 .editor-timeline {
   position: relative;
-  height: 64px;
-  background: var(--raised);
+  height: 82px;
+  background: var(--surface);
   border: 1px solid var(--hairline);
   border-radius: 10px;
-  overflow: hidden;
+  overflow: visible;
   user-select: none;
   touch-action: none;
 }
 .editor-bars {
   position: absolute;
-  inset: 10px 0;
+  inset: 12px 4px;
   display: flex;
-  align-items: flex-end;
-  gap: 2px;
-  padding: 0 4px;
+  align-items: center;
+  gap: 2.5px;
   pointer-events: none;
 }
 .editor-bar {
   flex: 1;
   background: var(--series-5);
-  border-radius: 1px;
-  min-height: 4px;
+  border-radius: 2px;
+  min-height: 6px;
+  transition: background-color 120ms var(--ease);
 }
 .editor-bar.in-range {
   background: var(--series-1);
 }
-.editor-selection {
+.editor-mask {
   position: absolute;
   top: 0;
   bottom: 0;
-  background: rgba(237, 237, 237, 0.12);
-  border-left: 2px solid var(--text-primary);
-  border-right: 2px solid var(--text-primary);
+  background: rgba(0, 0, 0, 0.42);
   pointer-events: none;
+  z-index: 2;
 }
-[data-theme="light"] .editor-selection {
-  background: rgba(23, 23, 23, 0.10);
+[data-theme="light"] .editor-mask {
+  background: rgba(255, 255, 255, 0.58);
+}
+.editor-mask-left { left: 0; border-radius: 9px 0 0 9px; }
+.editor-mask-right { right: 0; border-radius: 0 9px 9px 0; }
+.editor-bm-pin {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  width: 1.5px;
+  background: var(--text-muted);
+  opacity: 0.55;
+  pointer-events: none;
+  z-index: 3;
+}
+.editor-bm-pin::before {
+  content: "";
+  position: absolute;
+  top: -3px;
+  left: -2.5px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+}
+.editor-selection {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  background: rgba(244, 244, 246, 0.09);
+  border-top: 2px solid var(--text-primary);
+  border-bottom: 2px solid var(--text-primary);
+  z-index: 4;
+  cursor: grab;
+  transition: background-color 120ms var(--ease);
+}
+.editor-selection:hover { background: rgba(244, 244, 246, 0.14); }
+.editor-selection.dragging { cursor: grabbing; background: rgba(244, 244, 246, 0.18); }
+[data-theme="light"] .editor-selection { background: rgba(17, 17, 19, 0.06); }
+[data-theme="light"] .editor-selection:hover { background: rgba(17, 17, 19, 0.10); }
+.editor-selection-ghost {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  background: rgba(244, 244, 246, 0.06);
+  border: 1px dashed var(--hairline-strong);
+  border-radius: 6px;
+  z-index: 3;
+  cursor: pointer;
 }
 .editor-handle {
   position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 14px;
+  top: -3px;
+  bottom: -3px;
+  width: 18px;
   transform: translateX(-50%);
   cursor: ew-resize;
-  z-index: 6;
+  z-index: 7;
   display: flex;
   align-items: center;
   justify-content: center;
 }
-.editor-handle::after {
-  content: "";
+.editor-handle-pill {
+  width: 14px;
+  height: 100%;
+  border-radius: 6px;
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  transition: transform 140ms var(--ease);
+}
+.editor-handle:hover .editor-handle-pill,
+.editor-handle.dragging .editor-handle-pill {
+  transform: scaleX(1.14);
+}
+.editor-handle-grip {
   width: 4px;
-  height: 26px;
-  border-radius: 2px;
-  background: var(--text-primary);
-  box-shadow: 0 0 0 2px var(--surface);
+  height: 18px;
+  border-left: 1.5px solid currentColor;
+  border-right: 1.5px solid currentColor;
+  opacity: 0.7;
+}
+.editor-handle-tip {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-fg);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 2px 6px;
+  border-radius: 5px;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  opacity: 0.85;
+  transition: opacity 140ms var(--ease), transform 140ms var(--ease);
+}
+.editor-handle:hover .editor-handle-tip,
+.editor-handle.dragging .editor-handle-tip {
+  opacity: 1;
+  transform: translateX(-50%) translateY(-2px);
 }
 .editor-range-chip {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   background: var(--raised);
-  border: 1px solid var(--hairline-strong);
+  border: 1px solid var(--hairline);
   border-radius: 8px;
   padding: 6px 10px;
   font-size: 12px;
+  transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
+}
+.editor-range-chip.active {
+  border-color: var(--hairline-strong);
+  background: var(--surface);
+  color: var(--text-primary);
 }
 .editor-check-grid {
   display: grid;
