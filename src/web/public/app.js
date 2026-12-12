@@ -515,14 +515,14 @@
     const liveBannerHtml = activeRecs.map(r => `
       <div class="live-banner">
         <div>
-          <div class="item-title head-with-icon">${UI.icon('radio', { size: 16 })}<span>${r.paused ? 'Recording paused' : 'Recording live'} · #${esc(r.channelName)}</span></div>
+          <div class="item-title head-with-icon">${UI.icon('radio', { size: 18 })}<span>${r.paused ? 'Recording paused' : 'Recording live'} · #${esc(r.channelName)}</span></div>
           <div class="page-sub mono">${esc(r.guildName)} · ${esc(r.durationStr)} · ${r.participants} participant(s) · ${r.markers} live bookmark(s)</div>
         </div>
         <div class="row-gap">
-          <button class="btn btn-secondary btn-sm" data-open-live="1">${UI.icon('bookmark', { size: 14 })}<span>Live bookmarks</span></button>
-          <button class="btn btn-secondary btn-sm" data-live-rec="${esc(r.guildId)}" data-act="${r.paused ? 'resume' : 'pause'}">${UI.icon(r.paused ? 'play' : 'pause', { size: 14 })}<span>${r.paused ? 'Resume' : 'Pause'}</span></button>
-          <button class="btn btn-secondary btn-sm" data-live-rec="${esc(r.guildId)}" data-act="mark">${UI.icon('pin', { size: 14 })}<span>Mark</span></button>
-          <button class="btn btn-primary btn-sm" data-live-rec="${esc(r.guildId)}" data-act="stop">${UI.icon('stop', { size: 14 })}<span>Stop</span></button>
+          <button class="btn btn-secondary btn-sm" data-open-live="1">${UI.icon('bookmark', { size: 16 })}<span>Live bookmarks</span></button>
+          <button class="btn btn-secondary btn-sm" data-live-rec="${esc(r.guildId)}" data-act="${r.paused ? 'resume' : 'pause'}">${UI.icon(r.paused ? 'play' : 'pause', { size: 16 })}<span>${r.paused ? 'Resume' : 'Pause'}</span></button>
+          <button class="btn btn-secondary btn-sm" data-live-rec="${esc(r.guildId)}" data-act="mark">${UI.icon('pin', { size: 16 })}<span>Mark</span></button>
+          <button class="btn btn-primary btn-sm" data-live-rec="${esc(r.guildId)}" data-act="stop">${UI.icon('stop', { size: 16 })}<span>Stop</span></button>
         </div>
       </div>
     `).join('');
@@ -546,13 +546,13 @@
           <div class="bm-card pinned">
             <div class="row-between">
               <button type="button" class="btn btn-secondary btn-sm mono" data-jump-bm="${esc(bm.recording_id)}" data-jump-sec="${bm.timestamp_sec}">
-                ${UI.icon('clock', { size: 13 })}
+                ${UI.icon('clock', { size: 15 })}
                 <span>${esc(bm.timestamp_str)}</span>
               </button>
               <div class="row-gap">
                 <span class="tag">${esc(bm.recording_title)}</span>
                 <button type="button" class="btn btn-secondary btn-sm" data-unpin-bm="${bm.id}" data-unpin-rec="${esc(bm.recording_id)}" title="Unpin from Dashboard">
-                  ${UI.icon('x', { size: 13 })}
+                  ${UI.icon('x', { size: 15 })}
                 </button>
               </div>
             </div>
@@ -561,7 +561,7 @@
           </div>
         `).join('')
       : `<div class="empty-state" style="padding:24px 16px">
-          ${UI.icon('pin', { size: 22 })}
+          ${UI.icon('pin', { size: 30 })}
           <div>No bookmarks pinned to the Dashboard yet</div>
           <div class="muted" style="font-size:12px">Open any call or live recording and click Save to Dashboard on a bookmark.</div>
         </div>`;
@@ -570,7 +570,7 @@
       ? recentRecs.items.map(r => `
           <div class="list-row clickable" data-open-rec="${esc(r.id)}">
             <div class="row-between">
-              <span class="item-title head-with-icon">${UI.icon('headphones', { size: 15 })}<span>${esc(r.title)}</span></span>
+              <span class="item-title head-with-icon">${UI.icon('headphones', { size: 18 })}<span>${esc(r.title)}</span></span>
               <div class="tag-row">
                 <span class="tag mono">${esc(r.duration_str)}</span>
                 <span class="tag tag-strong">${esc(r.overall_tone || 'Neutral')}</span>
@@ -579,7 +579,7 @@
             <div class="page-sub mono">#${esc(r.channel_name || 'Voice')} · ${fmtDate(r.recorded_at)} · ${r.participant_count} participant(s) · ${r.marker_count} bookmark(s) · ${r.sentiment_score}/100</div>
           </div>
         `).join('')
-      : `<div class="empty-state">${UI.icon('headphones', { size: 24 })}<span>No recordings stored yet</span></div>`;
+      : `<div class="empty-state">${UI.icon('headphones', { size: 30 })}<span>No recordings stored yet</span></div>`;
 
     const prov = state.status?.providers || {};
 
@@ -595,7 +595,7 @@
             <button class="filter-btn ${state.chartDays === 30 ? 'active' : ''}" data-days="30" type="button">30d</button>
           </div>
           <button class="btn btn-secondary btn-sm" id="openGraphBtn">${UI.icon('globe', { size: 15 })}<span>Knowledge graph</span></button>
-          <button class="btn btn-primary btn-sm" id="refreshBtn">${UI.icon('reset', { size: 14 })}<span>Refresh</span></button>
+          <button class="btn btn-primary btn-sm" id="refreshBtn">${UI.icon('reset', { size: 16 })}<span>Refresh</span></button>
         </div>
       </div>
 
@@ -603,22 +603,22 @@
 
       <section class="kpi-row">
         <div class="kpi">
-          <span class="kpi-label head-with-icon">${UI.icon('headphones', { size: 14 })}<span>Total recordings</span></span>
+          <span class="kpi-label head-with-icon">${UI.icon('headphones', { size: 20 })}<span>Total recordings</span></span>
           <span class="kpi-value mono">${s.totalRecordings}</span>
           <span class="kpi-sub">${fmtHours(s.totalDurationSec)} archived</span>
         </div>
         <div class="kpi">
-          <span class="kpi-label head-with-icon">${UI.icon('message', { size: 14 })}<span>Words transcribed</span></span>
+          <span class="kpi-label head-with-icon">${UI.icon('message', { size: 20 })}<span>Words transcribed</span></span>
           <span class="kpi-value mono">${Number(s.totalWords).toLocaleString('en-US')}</span>
           <span class="kpi-sub">Avg sentiment ${s.avgSentiment}/100</span>
         </div>
         <div class="kpi">
-          <span class="kpi-label head-with-icon">${UI.icon('flash', { size: 14 })}<span>Dynamic channels (${state.chartDays}d)</span></span>
+          <span class="kpi-label head-with-icon">${UI.icon('flash', { size: 20 })}<span>Dynamic channels (${state.chartDays}d)</span></span>
           <span class="kpi-value mono">${s.officesCreated + s.skeletonsCreated}</span>
           <span class="kpi-sub">${s.officesCreated} offices · ${s.skeletonsCreated} skeletons</span>
         </div>
         <div class="kpi">
-          <span class="kpi-label head-with-icon">${UI.icon('headset', { size: 14 })}<span>Live now</span></span>
+          <span class="kpi-label head-with-icon">${UI.icon('headset', { size: 20 })}<span>Live now</span></span>
           <span class="kpi-value mono">${state.status?.activeOffices || 0}</span>
           <span class="kpi-sub">Offices · ${state.status?.activeSkeletons || 0} skeletons</span>
         </div>
@@ -646,7 +646,7 @@
       <section class="section">
         <div class="section-head">
           <h2 class="head-with-icon">${UI.icon('pin', { size: 16 })}<span>Saved bookmarks</span></h2>
-          <button class="btn btn-secondary btn-sm" id="viewAllBookmarksBtn">${UI.icon('bookmark', { size: 14 })}<span>Manage bookmarks</span></button>
+          <button class="btn btn-secondary btn-sm" id="viewAllBookmarksBtn">${UI.icon('bookmark', { size: 16 })}<span>Manage bookmarks</span></button>
         </div>
         <div class="grid-2">${savedBmHtml}</div>
       </section>
@@ -754,7 +754,7 @@
           return `
             <div class="list-row clickable" data-open-rec="${esc(r.id)}">
               <div class="row-between">
-                <span class="item-title head-with-icon">${UI.icon('headphones', { size: 15 })}<span>${UI.highlightText(r.title, state.recSearch)}</span></span>
+                <span class="item-title head-with-icon">${UI.icon('headphones', { size: 18 })}<span>${UI.highlightText(r.title, state.recSearch)}</span></span>
                 <div class="tag-row">
                   <span class="tag mono">${esc(r.duration_str)}</span>
                   <span class="tag mono">${r.sentiment_score}/100</span>
@@ -768,7 +768,7 @@
           `;
         }).join('')
       : `<div class="empty-state">
-          ${UI.icon('search', { size: 22 })}
+          ${UI.icon('search', { size: 30 })}
           <div>No recordings or transcripts match "${esc(state.recSearch)}"</div>
           ${state.recSearch ? '<button class="btn btn-secondary btn-sm" id="clearRecSearch">Reset search</button>' : ''}
         </div>`;
@@ -826,7 +826,7 @@
           <h1 class="head-with-icon">${UI.icon('globe', { size: 22 })}<span>Call knowledge graph</span></h1>
           <div class="page-sub">Explore relationships between calls, speakers, recurring topics, decisions, and bookmarks</div>
         </div>
-        <button class="btn btn-secondary btn-sm" id="refreshKgBtn">${UI.icon('reset', { size: 14 })}<span>Refresh</span></button>
+        <button class="btn btn-secondary btn-sm" id="refreshKgBtn">${UI.icon('reset', { size: 16 })}<span>Refresh</span></button>
       </div>
 
       <section class="kpi-row" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr))">
@@ -864,18 +864,18 @@
             <div class="row-between">
               <div class="row-gap">
                 <button type="button" class="btn btn-secondary btn-sm mono" data-bm-jump="${esc(bm.recording_id)}" data-bm-sec="${bm.timestamp_sec}">
-                  ${UI.icon('clock', { size: 13 })}
+                  ${UI.icon('clock', { size: 15 })}
                   <span>${esc(bm.timestamp_str)}</span>
                 </button>
                 <span class="item-title">${UI.highlightText(bm.label, state.bmSearch)}</span>
               </div>
               <div class="row-gap">
                 <button type="button" class="btn btn-secondary btn-sm btn-pin ${bm.pinned ? 'pinned' : ''}" data-bm-pin="${bm.id}" data-bm-rec="${esc(bm.recording_id)}" data-bm-pinned="${bm.pinned ? '1' : '0'}">
-                  ${UI.icon('pin', { size: 14 })}
+                  ${UI.icon('pin', { size: 16 })}
                   <span>${bm.pinned ? 'Saved on Dashboard' : 'Save to Dashboard'}</span>
                 </button>
-                <button type="button" class="btn btn-secondary btn-sm" data-bm-edit-toggle="${bm.id}">${UI.icon('edit', { size: 14 })}<span>Note</span></button>
-                <button type="button" class="btn btn-secondary btn-sm" data-bm-del="${bm.id}" data-bm-rec="${esc(bm.recording_id)}">${UI.icon('trash', { size: 14 })}</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-bm-edit-toggle="${bm.id}">${UI.icon('edit', { size: 16 })}<span>Note</span></button>
+                <button type="button" class="btn btn-secondary btn-sm" data-bm-del="${bm.id}" data-bm-rec="${esc(bm.recording_id)}">${UI.icon('trash', { size: 16 })}</button>
               </div>
             </div>
             <div class="page-sub mono" style="margin-top:0">${esc(bm.recording_title)} · #${esc(bm.channel_name || 'Voice')} · by ${esc(bm.marked_by || 'User')}</div>
@@ -884,14 +884,14 @@
               <input class="input" name="label" value="${esc(bm.label)}" placeholder="Bookmark label" required />
               <textarea class="textarea" name="note" placeholder="Add context, action items, or notes for this timestamp...">${esc(bm.note || '')}</textarea>
               <div class="row-gap">
-                <button type="submit" class="btn btn-primary btn-sm">${UI.icon('saved', { size: 14 })}<span>Save changes</span></button>
+                <button type="submit" class="btn btn-primary btn-sm">${UI.icon('saved', { size: 16 })}<span>Save changes</span></button>
                 <button type="button" class="btn btn-secondary btn-sm" data-bm-cancel="${bm.id}">Cancel</button>
               </div>
             </form>
           </div>
         `).join('')
       : `<div class="empty-state">
-          ${UI.icon('bookmark', { size: 24 })}
+          ${UI.icon('bookmark', { size: 30 })}
           <div>No bookmarks found</div>
           <div class="muted" style="font-size:12px">Add bookmarks live with /mark or inside any recording report.</div>
         </div>`;
@@ -1078,7 +1078,7 @@
             <div class="row-between">
               <div class="row-gap">
                 <button type="button" class="btn btn-secondary btn-sm mono" data-seek="${m.timestamp_sec}">
-                  ${UI.icon('clock', { size: 13 })}
+                  ${UI.icon('clock', { size: 15 })}
                   <span>${esc(m.timestamp_str)}</span>
                 </button>
                 <span class="item-title">${esc(m.label)}</span>
@@ -1086,14 +1086,14 @@
               </div>
               <div class="row-gap">
                 <button type="button" class="btn btn-secondary btn-sm btn-pin ${m.pinned ? 'pinned' : ''}" data-pin-marker="${m.id}" data-pinned="${m.pinned ? '1' : '0'}">
-                  ${UI.icon('pin', { size: 13 })}
+                  ${UI.icon('pin', { size: 15 })}
                   <span>${m.pinned ? 'Saved' : 'Save to Dashboard'}</span>
                 </button>
                 <button type="button" class="btn btn-secondary btn-sm" data-edit-marker="${m.id}">
-                  ${UI.icon('edit', { size: 13 })}
+                  ${UI.icon('edit', { size: 15 })}
                   <span>${m.note ? 'Edit note' : 'Add note'}</span>
                 </button>
-                <button type="button" class="btn btn-secondary btn-sm" data-del-marker="${m.id}">${UI.icon('trash', { size: 13 })}</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-del-marker="${m.id}">${UI.icon('trash', { size: 15 })}</button>
               </div>
             </div>
             ${m.note ? `<div class="bm-note">${esc(m.note)}</div>` : ''}
@@ -1101,7 +1101,7 @@
               <input class="input" name="label" value="${esc(m.label)}" placeholder="Bookmark label" required />
               <textarea class="textarea" name="note" placeholder="Add notes, decisions, or context for this bookmark...">${esc(m.note || '')}</textarea>
               <div class="row-gap">
-                <button type="submit" class="btn btn-primary btn-sm">${UI.icon('saved', { size: 14 })}<span>Save</span></button>
+                <button type="submit" class="btn btn-primary btn-sm">${UI.icon('saved', { size: 16 })}<span>Save</span></button>
                 <button type="button" class="btn btn-secondary btn-sm" data-cancel-edit="${m.id}">Cancel</button>
               </div>
             </form>
@@ -1124,15 +1124,15 @@
     $('viewRoot').innerHTML = `
       <div class="page-head">
         <div>
-          <button class="btn btn-secondary btn-sm" id="backRecsBtn" style="margin-bottom:10px">${UI.icon('arrowLeft', { size: 14 })}<span>Back to recordings</span></button>
+          <button class="btn btn-secondary btn-sm" id="backRecsBtn" style="margin-bottom:10px">${UI.icon('arrowLeft', { size: 16 })}<span>Back to recordings</span></button>
           <h1>${esc(rec.title)}</h1>
           <div class="page-sub mono">#${esc(rec.channel_name || 'Voice')} · ${fmtDate(rec.recorded_at)} · ${esc(rec.ai_provider || 'No AI')}</div>
         </div>
         <div class="row-gap">
-          <a class="btn btn-secondary btn-sm" href="/api/recordings/${encodeURIComponent(rec.id)}/export?format=html">${UI.icon('download', { size: 14 })}<span>HTML</span></a>
-          <a class="btn btn-secondary btn-sm" href="/api/recordings/${encodeURIComponent(rec.id)}/export?format=md">${UI.icon('book', { size: 14 })}<span>Markdown</span></a>
-          ${hasStreamableAudio ? `<a class="btn btn-primary btn-sm" href="${audioSrc}" target="_blank">${UI.icon('headphones', { size: 14 })}<span>Audio</span></a>` : ''}
-          <button class="btn btn-secondary btn-sm" id="deleteRecBtn" type="button">${UI.icon('trash', { size: 14 })}<span>Delete</span></button>
+          <a class="btn btn-secondary btn-sm" href="/api/recordings/${encodeURIComponent(rec.id)}/export?format=html">${UI.icon('download', { size: 16 })}<span>HTML</span></a>
+          <a class="btn btn-secondary btn-sm" href="/api/recordings/${encodeURIComponent(rec.id)}/export?format=md">${UI.icon('book', { size: 16 })}<span>Markdown</span></a>
+          ${hasStreamableAudio ? `<a class="btn btn-primary btn-sm" href="${audioSrc}" target="_blank">${UI.icon('headphones', { size: 16 })}<span>Audio</span></a>` : ''}
+          <button class="btn btn-secondary btn-sm" id="deleteRecBtn" type="button">${UI.icon('trash', { size: 16 })}<span>Delete</span></button>
         </div>
       </div>
 
@@ -1143,10 +1143,10 @@
       </div>
 
       <section class="kpi-row">
-        <div class="kpi"><span class="kpi-label head-with-icon">${UI.icon('clock', { size: 14 })}<span>Duration</span></span><span class="kpi-value mono">${esc(rec.duration_str)}</span><span class="kpi-sub">${rec.pause_count} pause(s)</span></div>
-        <div class="kpi"><span class="kpi-label head-with-icon">${UI.icon('users', { size: 14 })}<span>Participants</span></span><span class="kpi-value mono">${participants.length}</span><span class="kpi-sub">${segments.length} turns</span></div>
-        <div class="kpi"><span class="kpi-label head-with-icon">${UI.icon('message', { size: 14 })}<span>Words spoken</span></span><span class="kpi-value mono">${Number(rec.word_count || 0).toLocaleString('en-US')}</span><span class="kpi-sub">${markers.length} bookmarks</span></div>
-        <div class="kpi"><span class="kpi-label head-with-icon">${UI.icon('star', { size: 14 })}<span>Sentiment</span></span><span class="kpi-value mono">${rec.sentiment_score}/100</span><span class="kpi-sub">${esc(rec.overall_tone || 'Neutral')}</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon">${UI.icon('clock', { size: 20 })}<span>Duration</span></span><span class="kpi-value mono">${esc(rec.duration_str)}</span><span class="kpi-sub">${rec.pause_count} pause(s)</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon">${UI.icon('users', { size: 20 })}<span>Participants</span></span><span class="kpi-value mono">${participants.length}</span><span class="kpi-sub">${segments.length} turns</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon">${UI.icon('message', { size: 20 })}<span>Words spoken</span></span><span class="kpi-value mono">${Number(rec.word_count || 0).toLocaleString('en-US')}</span><span class="kpi-sub">${markers.length} bookmarks</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon">${UI.icon('star', { size: 20 })}<span>Sentiment</span></span><span class="kpi-value mono">${rec.sentiment_score}/100</span><span class="kpi-sub">${esc(rec.overall_tone || 'Neutral')}</span></div>
       </section>
 
       <!-- TAB 1: INTELLIGENCE REPORT -->
@@ -1175,12 +1175,12 @@
             <span class="tag mono">Drag timeline or click transcript to seek</span>
           </div>
           <div class="audio-bar">
-            <button class="btn btn-primary btn-sm" id="playBtn" type="button">${UI.icon('play', { size: 13 })}<span id="playBtnLabel">Play</span></button>
+            <button class="btn btn-primary btn-sm" id="playBtn" type="button">${UI.icon('play', { size: 15 })}<span id="playBtnLabel">Play</span></button>
             <input class="audio-scrubber" id="audioScrubber" type="range" min="0" max="${dur}" step="0.1" value="0" />
             <span class="mono muted" id="audioTime">00:00 / ${fmtSec(dur)}</span>
             <button class="btn btn-secondary btn-sm mono" id="speedBtn" type="button">1x</button>
             <button class="btn btn-secondary btn-sm" id="followBtn" type="button">Follow: On</button>
-            <label class="btn btn-secondary btn-sm" for="localAudioInput">${UI.icon('upload', { size: 14 })}<span>Load MP3</span></label>
+            <label class="btn btn-secondary btn-sm" for="localAudioInput">${UI.icon('upload', { size: 16 })}<span>Load MP3</span></label>
             <input id="localAudioInput" type="file" accept="audio/*" style="display:none" />
             <audio id="callAudio" preload="metadata" ${audioSrc ? `src="${audioSrc}"` : ''}></audio>
           </div>
@@ -1217,13 +1217,13 @@
           <form id="addMarkerForm" class="stack" style="gap:10px;margin-bottom:16px">
             <div class="row-gap">
               <input id="markerTimeInput" class="input mono" style="width:116px" value="00:00" placeholder="MM:SS" title="Timestamp (MM:SS or seconds)" />
-              <button type="button" class="btn btn-secondary btn-sm" id="usePlaybackTimeBtn">${UI.icon('clock', { size: 13 })}<span>Use playhead</span></button>
+              <button type="button" class="btn btn-secondary btn-sm" id="usePlaybackTimeBtn">${UI.icon('clock', { size: 15 })}<span>Use playhead</span></button>
               <input id="markerLabelInput" class="input" style="flex:1;min-width:200px" placeholder="Bookmark title (e.g. Key architecture decision)" required />
             </div>
             <textarea id="markerNoteInput" class="textarea" placeholder="Optional notes, action items, or context for this bookmark..."></textarea>
             <div class="row-between">
               ${UI.checkboxHtml({ id: 'markerPinCb', label: 'Save to Dashboard', description: 'Pin this bookmark on your Overview Dashboard', checked: true })}
-              <button type="submit" class="btn btn-primary btn-sm">${UI.icon('plus', { size: 14 })}<span>Add bookmark</span></button>
+              <button type="submit" class="btn btn-primary btn-sm">${UI.icon('plus', { size: 16 })}<span>Add bookmark</span></button>
             </div>
           </form>
           <div class="stack">${markersHtml}</div>
@@ -1245,7 +1245,7 @@
           <div class="transcript-box" id="transcriptBox">
             ${transcriptHtml}
             <div class="empty-state hidden" id="trEmpty">
-              ${UI.icon('search', { size: 22 })}
+              ${UI.icon('search', { size: 30 })}
               <div>No matching transcript lines</div>
               <button class="btn btn-secondary btn-sm" id="resetTrFilters" type="button">Reset filters</button>
             </div>
@@ -1683,12 +1683,12 @@
         ...topics.map(tp => {
           const parsed = parseTimeRangeStr(tp.timeRange, dur);
           if (!parsed) return '';
-          return `<button type="button" class="btn btn-secondary btn-sm" data-preset-start="${parsed.start}" data-preset-end="${parsed.end}">${UI.icon('folder', { size: 13 })}<span>${esc(tp.name)} (${fmtSec(parsed.start)}–${fmtSec(parsed.end)})</span></button>`;
+          return `<button type="button" class="btn btn-secondary btn-sm" data-preset-start="${parsed.start}" data-preset-end="${parsed.end}">${UI.icon('folder', { size: 15 })}<span>${esc(tp.name)} (${fmtSec(parsed.start)}–${fmtSec(parsed.end)})</span></button>`;
         }),
         ...markers.map(m => {
           const s = Math.max(0, (Number(m.timestamp_sec) || 0) - 10);
           const e = Math.min(dur, (Number(m.timestamp_sec) || 0) + 10);
-          return `<button type="button" class="btn btn-secondary btn-sm" data-preset-start="${s}" data-preset-end="${e}">${UI.icon('bookmark', { size: 13 })}<span>${esc(m.timestamp_str)} ${esc(m.label.slice(0, 26))}</span></button>`;
+          return `<button type="button" class="btn btn-secondary btn-sm" data-preset-start="${s}" data-preset-end="${e}">${UI.icon('bookmark', { size: 15 })}<span>${esc(m.timestamp_str)} ${esc(m.label.slice(0, 26))}</span></button>`;
         })
       ].filter(Boolean).join('');
 
@@ -1723,7 +1723,7 @@
               <div class="editor-transport">
                 <div class="row-gap">
                   <button type="button" class="btn btn-primary btn-sm" id="edPlaySelBtn" ${hasStreamableAudio ? '' : 'disabled'}>
-                    ${UI.icon('play', { size: 13 })}
+                    ${UI.icon('play', { size: 15 })}
                     <span id="edPlaySelLabel">Play selection</span>
                   </button>
                   <button type="button" class="btn btn-secondary btn-sm" id="edFullRangeBtn">Full call</button>
@@ -1741,7 +1741,7 @@
                 ${editorState.ranges.length > 1 ? `<button type="button" class="btn btn-secondary btn-sm" style="height:22px;padding:0 6px" data-remove-range="${i}">${UI.icon('x', { size: 12 })}</button>` : ''}
               </div>
             `).join('')}
-            <button type="button" class="btn btn-secondary btn-sm" id="addRangeBtn">${UI.icon('plus', { size: 14 })}<span>Add range</span></button>
+            <button type="button" class="btn btn-secondary btn-sm" id="addRangeBtn">${UI.icon('plus', { size: 16 })}<span>Add range</span></button>
           </div>
 
           <div class="form-grid">
@@ -2093,7 +2093,7 @@
     stopLivePolling();
     const gid = state.selectedGuildId || state.guilds[0]?.id;
     if (!gid) {
-      $('viewRoot').innerHTML = `<div class="empty-state">${UI.icon('headset', { size: 24 })}<span>No servers connected</span></div>`;
+      $('viewRoot').innerHTML = `<div class="empty-state">${UI.icon('headset', { size: 30 })}<span>No servers connected</span></div>`;
       return;
     }
     const [live, channels] = await Promise.all([
@@ -2113,7 +2113,7 @@
           <form id="liveMarkForm" class="stack" style="gap:10px;margin-bottom:14px">
             <div class="row-gap">
               <input id="liveMarkLabel" class="input" style="flex:1;min-width:200px" placeholder="Bookmark this live moment..." required />
-              <button type="submit" class="btn btn-primary btn-sm">${UI.icon('pin', { size: 14 })}<span>Mark now (${esc(rec.durationStr)})</span></button>
+              <button type="submit" class="btn btn-primary btn-sm">${UI.icon('pin', { size: 16 })}<span>Mark now (${esc(rec.durationStr)})</span></button>
             </div>
             <textarea id="liveMarkNote" class="textarea" style="min-height:54px" placeholder="Optional note for this live bookmark..."></textarea>
             ${UI.checkboxHtml({ id: 'liveMarkPin', label: 'Save to Dashboard when call finishes', checked: true })}
@@ -2130,16 +2130,16 @@
                       </div>
                       <div class="row-gap">
                         <button type="button" class="btn btn-secondary btn-sm btn-pin ${m.pinned ? 'pinned' : ''}" data-live-bm-pin="${idx}" data-pinned="${m.pinned ? '1' : '0'}">
-                          ${UI.icon('pin', { size: 13 })}
+                          ${UI.icon('pin', { size: 15 })}
                           <span>${m.pinned ? 'Pinned' : 'Pin'}</span>
                         </button>
-                        <button type="button" class="btn btn-secondary btn-sm" data-live-bm-edit="${idx}">${UI.icon('edit', { size: 13 })}<span>Note</span></button>
+                        <button type="button" class="btn btn-secondary btn-sm" data-live-bm-edit="${idx}">${UI.icon('edit', { size: 15 })}<span>Note</span></button>
                       </div>
                     </div>
                     ${m.note ? `<div class="bm-note">${esc(m.note)}</div>` : ''}
                     <form class="bm-note-form hidden" data-live-bm-form="${idx}">
                       <textarea class="textarea" name="note" placeholder="Add or update note...">${esc(m.note || '')}</textarea>
-                      <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start">${UI.icon('saved', { size: 14 })}<span>Save note</span></button>
+                      <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start">${UI.icon('saved', { size: 16 })}<span>Save note</span></button>
                     </form>
                   </div>
                 `).join('')
@@ -2151,12 +2151,12 @@
     const recBlock = rec.active
       ? `<div class="live-banner">
           <div>
-            <div class="item-title head-with-icon">${UI.icon('radio', { size: 16 })}<span>${rec.paused ? 'Recording paused' : 'Recording active'} · #${esc(rec.channelName)}</span></div>
+            <div class="item-title head-with-icon">${UI.icon('radio', { size: 18 })}<span>${rec.paused ? 'Recording paused' : 'Recording active'} · #${esc(rec.channelName)}</span></div>
             <div class="page-sub mono">${esc(rec.durationStr)} · ${rec.mode} · ${rec.participants.length} participant(s) · ${liveMarkers.length} live bookmark(s)</div>
           </div>
           <div class="row-gap">
-            <button class="btn btn-secondary btn-sm" data-live-rec="${esc(gid)}" data-act="${rec.paused ? 'resume' : 'pause'}">${UI.icon(rec.paused ? 'play' : 'pause', { size: 14 })}<span>${rec.paused ? 'Resume' : 'Pause'}</span></button>
-            <button class="btn btn-primary btn-sm" data-live-rec="${esc(gid)}" data-act="stop">${UI.icon('stop', { size: 14 })}<span>Stop</span></button>
+            <button class="btn btn-secondary btn-sm" data-live-rec="${esc(gid)}" data-act="${rec.paused ? 'resume' : 'pause'}">${UI.icon(rec.paused ? 'play' : 'pause', { size: 16 })}<span>${rec.paused ? 'Resume' : 'Pause'}</span></button>
+            <button class="btn btn-primary btn-sm" data-live-rec="${esc(gid)}" data-act="stop">${UI.icon('stop', { size: 16 })}<span>Stop</span></button>
           </div>
         </div>
         ${liveBookmarksHtml}`
@@ -2177,7 +2177,7 @@
               </select>
             </div>
             <div class="form-group" style="justify-content:flex-end">
-              <button type="submit" class="btn btn-primary">${UI.icon('play', { size: 14 })}<span>Start recording</span></button>
+              <button type="submit" class="btn btn-primary">${UI.icon('play', { size: 16 })}<span>Start recording</span></button>
             </div>
           </form>
         </section>`;
@@ -2187,7 +2187,7 @@
           <div class="subcard">
             <div class="row-between">
               <div>
-                <div class="item-title head-with-icon">${UI.icon('headset', { size: 15 })}<span>${esc(o.name)}</span></div>
+                <div class="item-title head-with-icon">${UI.icon('headset', { size: 18 })}<span>${esc(o.name)}</span></div>
                 <div class="page-sub">Owner: ${esc(o.ownerName)} · ${o.memberCount}${o.userLimit > 0 ? `/${o.userLimit}` : ''} members</div>
               </div>
               <div class="tag-row">
@@ -2195,20 +2195,20 @@
               </div>
             </div>
             <div class="row-gap" style="margin-top:12px">
-              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="lock">${UI.icon('lock', { size: 13 })}<span>${o.isConnectLocked ? 'Unlock' : 'Lock'}</span></button>
-              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="hide">${UI.icon('eye', { size: 13 })}<span>${o.isViewHidden ? 'Unhide' : 'Hide'}</span></button>
-              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="rename">${UI.icon('edit', { size: 13 })}<span>Rename</span></button>
-              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="limit">${UI.icon('users', { size: 13 })}<span>Limit</span></button>
-              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="delete">${UI.icon('trash', { size: 13 })}<span>Delete</span></button>
+              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="lock">${UI.icon('lock', { size: 15 })}<span>${o.isConnectLocked ? 'Unlock' : 'Lock'}</span></button>
+              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="hide">${UI.icon('eye', { size: 15 })}<span>${o.isViewHidden ? 'Unhide' : 'Hide'}</span></button>
+              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="rename">${UI.icon('edit', { size: 15 })}<span>Rename</span></button>
+              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="limit">${UI.icon('users', { size: 15 })}<span>Limit</span></button>
+              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="delete">${UI.icon('trash', { size: 15 })}<span>Delete</span></button>
             </div>
           </div>
         `).join('')
-      : `<div class="empty-state">${UI.icon('headset', { size: 22 })}<span>No active personal offices right now</span></div>`;
+      : `<div class="empty-state">${UI.icon('headset', { size: 30 })}<span>No active personal offices right now</span></div>`;
 
     const skelsHtml = live.skeletons.length > 0
       ? live.skeletons.map(s => `
           <div class="compact-row">
-            <span class="item-title head-with-icon">${UI.icon('cube', { size: 15 })}<span>${esc(s.name)}</span></span>
+            <span class="item-title head-with-icon">${UI.icon('cube', { size: 18 })}<span>${esc(s.name)}</span></span>
             <span class="tag mono">${s.memberCount}${s.userLimit > 0 ? `/${s.userLimit}` : ''} members</span>
           </div>
         `).join('')
@@ -2220,7 +2220,7 @@
           <h1 class="head-with-icon">${UI.icon('headset', { size: 22 })}<span>Live voice</span></h1>
           <div class="page-sub">Real-time control over active offices, skeletons, recordings, and live bookmarks</div>
         </div>
-        <button class="btn btn-secondary btn-sm" id="refreshLiveBtn">${UI.icon('reset', { size: 14 })}<span>Refresh</span></button>
+        <button class="btn btn-secondary btn-sm" id="refreshLiveBtn">${UI.icon('reset', { size: 16 })}<span>Refresh</span></button>
       </div>
       ${recBlock}
       <section class="section"><div class="section-head"><h2 class="head-with-icon">${UI.icon('briefcase', { size: 16 })}<span>Active personal offices (${live.offices.length})</span></h2></div><div class="grid-2">${officesHtml}</div></section>
@@ -2365,13 +2365,13 @@
     const guildNames = new Map(state.guilds.map(g => [g.id, g.name]));
 
     const eventIcon = (type) => {
-      if (type === 'rate_limit_hit' || type === 'user_blacklisted') return UI.icon('warning', { size: 15 });
-      if (type === 'user_unbanned') return UI.icon('checkmark', { size: 15 });
-      if (type.startsWith('config_') || type.startsWith('trigger_') || type.startsWith('template_')) return UI.icon('settings', { size: 15 });
-      if (type.startsWith('recording_')) return UI.icon('headphones', { size: 15 });
-      if (type.startsWith('marker_')) return UI.icon('bookmark', { size: 15 });
-      if (type.startsWith('skeleton_')) return UI.icon('cube', { size: 15 });
-      return UI.icon('headset', { size: 15 });
+      if (type === 'rate_limit_hit' || type === 'user_blacklisted') return UI.icon('warning', { size: 18 });
+      if (type === 'user_unbanned') return UI.icon('checkmark', { size: 18 });
+      if (type.startsWith('config_') || type.startsWith('trigger_') || type.startsWith('template_')) return UI.icon('settings', { size: 18 });
+      if (type.startsWith('recording_')) return UI.icon('headphones', { size: 18 });
+      if (type.startsWith('marker_')) return UI.icon('bookmark', { size: 18 });
+      if (type.startsWith('skeleton_')) return UI.icon('cube', { size: 18 });
+      return UI.icon('headset', { size: 18 });
     };
 
     const eventLabel = (type) => String(type || 'event').replace(/_/g, ' ');
@@ -2395,14 +2395,14 @@
       ? activeBl.map(b => `
           <div class="compact-row">
             <div class="row-gap">
-              ${UI.icon('warning', { size: 14 })}
+              ${UI.icon('warning', { size: 16 })}
               <strong>${esc(b.userName)}</strong>
               <span class="tag mono">${esc(b.userId)}</span>
               <span class="tag">${esc(b.guildName)}</span>
             </div>
             <div class="row-gap">
               <span class="tag mono">${fmtSec(b.remainingSec)} left</span>
-              <button type="button" class="btn btn-secondary btn-sm" data-log-unban="${esc(b.userId)}" data-log-guild="${esc(b.guildId)}">${UI.icon('checkmark', { size: 13 })}<span>Unban</span></button>
+              <button type="button" class="btn btn-secondary btn-sm" data-log-unban="${esc(b.userId)}" data-log-guild="${esc(b.guildId)}">${UI.icon('checkmark', { size: 15 })}<span>Unban</span></button>
             </div>
           </div>
         `).join('')
@@ -2434,7 +2434,7 @@
             </div>
           `;
         }).join('')
-      : `<div class="empty-state">${UI.icon('receipt', { size: 24 })}<div>No audit events match your filter</div></div>`;
+      : `<div class="empty-state">${UI.icon('receipt', { size: 30 })}<div>No audit events match your filter</div></div>`;
 
     $('viewRoot').innerHTML = `
       <div class="page-head">
@@ -2442,27 +2442,27 @@
           <h1 class="head-with-icon">${UI.icon('receipt', { size: 22 })}<span>Audit logs &amp; rate limits</span></h1>
           <div class="page-sub">Real-time anti-abuse monitor, temporary blacklist, and full server audit trail</div>
         </div>
-        <button class="btn btn-primary btn-sm" id="refreshLogsBtn">${UI.icon('reset', { size: 14 })}<span>Refresh</span></button>
+        <button class="btn btn-primary btn-sm" id="refreshLogsBtn">${UI.icon('reset', { size: 16 })}<span>Refresh</span></button>
       </div>
 
       <section class="kpi-row">
         <div class="kpi">
-          <span class="kpi-label head-with-icon">${UI.icon('receipt', { size: 14 })}<span>Events logged</span></span>
+          <span class="kpi-label head-with-icon">${UI.icon('receipt', { size: 20 })}<span>Events logged</span></span>
           <span class="kpi-value mono">${st.totalEvents}</span>
           <span class="kpi-sub">${st.channelActions24h} channel actions (24h)</span>
         </div>
         <div class="kpi">
-          <span class="kpi-label head-with-icon">${UI.icon('warning', { size: 14 })}<span>Rate limits (24h)</span></span>
+          <span class="kpi-label head-with-icon">${UI.icon('warning', { size: 20 })}<span>Rate limits (24h)</span></span>
           <span class="kpi-value mono">${st.rateLimits24h}</span>
           <span class="kpi-sub">${st.blacklists24h} auto-blacklisted</span>
         </div>
         <div class="kpi">
-          <span class="kpi-label head-with-icon">${UI.icon('lock', { size: 14 })}<span>Active blacklist</span></span>
+          <span class="kpi-label head-with-icon">${UI.icon('lock', { size: 20 })}<span>Active blacklist</span></span>
           <span class="kpi-value mono">${activeBl.length}</span>
           <span class="kpi-sub">Temporary anti-abuse holds</span>
         </div>
         <div class="kpi">
-          <span class="kpi-label head-with-icon">${UI.icon('settings', { size: 14 })}<span>Config changes (24h)</span></span>
+          <span class="kpi-label head-with-icon">${UI.icon('settings', { size: 20 })}<span>Config changes (24h)</span></span>
           <span class="kpi-value mono">${st.configChanges24h}</span>
           <span class="kpi-sub">Web Panel &amp; slash updates</span>
         </div>
@@ -2528,7 +2528,7 @@
   async function renderSettings() {
     const gid = state.selectedGuildId || state.guilds[0]?.id;
     if (!gid) {
-      $('viewRoot').innerHTML = `<div class="empty-state">${UI.icon('toggle-left', { size: 24 })}<span>Select a server to edit settings</span></div>`;
+      $('viewRoot').innerHTML = `<div class="empty-state">${UI.icon('toggle-left', { size: 30 })}<span>Select a server to edit settings</span></div>`;
       return;
     }
 
@@ -2544,7 +2544,7 @@
       ? cfg.offices.triggers.map(tr => `
           <div class="compact-row">
             <span><strong>#${esc(voiceMap.get(tr.channelId) || tr.channelId)}</strong> · <span class="mono">${esc(tr.nameFormat || s.officeNameFormat)}</span></span>
-            <button class="btn btn-secondary btn-sm" data-del-trigger="${esc(tr.channelId)}" type="button">${UI.icon('trash', { size: 13 })}<span>Remove</span></button>
+            <button class="btn btn-secondary btn-sm" data-del-trigger="${esc(tr.channelId)}" type="button">${UI.icon('trash', { size: 15 })}<span>Remove</span></button>
           </div>
         `).join('')
       : '<p class="muted">No office triggers configured</p>';
@@ -2553,7 +2553,7 @@
       ? cfg.skeletons.map(sk => `
           <div class="compact-row">
             <span><strong>#${esc(voiceMap.get(sk.templateId) || sk.templateId)}</strong></span>
-            <button class="btn btn-secondary btn-sm" data-del-template="${esc(sk.templateId)}" type="button">${UI.icon('trash', { size: 13 })}<span>Remove</span></button>
+            <button class="btn btn-secondary btn-sm" data-del-template="${esc(sk.templateId)}" type="button">${UI.icon('trash', { size: 15 })}<span>Remove</span></button>
           </div>
         `).join('')
       : '<p class="muted">No skeleton templates configured</p>';
@@ -2693,7 +2693,7 @@
               </select>
             </div>
             <input id="newTriggerFormat" class="input" style="flex:1;min-width:160px" placeholder="Optional format: Room - {username}" />
-            <button type="submit" class="btn btn-secondary btn-sm">${UI.icon('plus', { size: 14 })}<span>Add</span></button>
+            <button type="submit" class="btn btn-secondary btn-sm">${UI.icon('plus', { size: 16 })}<span>Add</span></button>
           </form>
           <div class="stack">${triggersHtml}</div>
         </section>
@@ -2706,7 +2706,7 @@
                 ${channels.voice.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}
               </select>
             </div>
-            <button type="submit" class="btn btn-secondary btn-sm">${UI.icon('plus', { size: 14 })}<span>Add</span></button>
+            <button type="submit" class="btn btn-secondary btn-sm">${UI.icon('plus', { size: 16 })}<span>Add</span></button>
           </form>
           <div class="stack">${templatesHtml}</div>
         </section>
@@ -2829,7 +2829,7 @@
       else if (state.route === 'settings') await renderSettings();
     } catch (err) {
       if (err.message !== 'Unauthorized') {
-        $('viewRoot').innerHTML = `<div class="empty-state">${UI.icon('bug', { size: 24 })}<div>${esc(err.message)}</div></div>`;
+        $('viewRoot').innerHTML = `<div class="empty-state">${UI.icon('bug', { size: 30 })}<div>${esc(err.message)}</div></div>`;
       }
     }
   }

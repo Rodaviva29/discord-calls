@@ -51,20 +51,23 @@
   }
 
   function icon(name, opts = {}) {
-    const size = opts.size || 16;
+    const size = opts.size || 18;
     const variant = opts.variant || 'outline';
     const animate = opts.animate || 'hover';
     if (JIGGICON_SET.has(name)) {
+      // Jiggicons SVGs have generous internal viewBox padding; +2px keeps optical sizing balanced
+      const opticalSize = size + 2;
       const soundAttr = isSoundEnabled() ? ' sound volume="0.35"' : '';
-      return `<jigg-icon name="${name}" variant="${variant}" size="${size}" animate="${animate}"${soundAttr}></jigg-icon>`;
+      return `<jigg-icon name="${name}" variant="${variant}" size="${opticalSize}" animate="${animate}"${soundAttr}></jigg-icon>`;
     }
     const bonusKey = BONUS_ALIASES[name] || name;
     const bonusMap = window.JIGGICONS_BONUS || {};
     if (bonusMap[bonusKey]) {
-      return `<svg class="ui-icon jigg-bonus" width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${bonusMap[bonusKey]}</svg>`;
+      const opticalSize = size + 2;
+      return `<svg class="ui-icon jigg-bonus" width="${opticalSize}" height="${opticalSize}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${bonusMap[bonusKey]}</svg>`;
     }
     const paths = UTILITY_SVGS[name] || UTILITY_SVGS.fileText;
-    return `<svg class="ui-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+    return `<svg class="ui-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
   }
 
   function hydrateStaticBonusIcons() {
@@ -390,15 +393,15 @@
           <button type="button" class="filter-btn active" data-kg-type="all">All (${rawNodes.length})</button>
           ${availableTypes.map(t => `<button type="button" class="filter-btn" data-kg-type="${t}"><span class="kg-shape-dot type-${t} shape-${typeMeta[t].shape}"></span>${typeMeta[t].label} (${byType.get(t).length})</button>`).join('')}
         </div>
-        <div class="row-gap">
-          <button type="button" class="btn btn-secondary btn-sm" data-kg-center="1" title="Center graph & reset positions">
-            ${icon('center', { size: 14 })}
+        <div class="kg-controls">
+          <button type="button" class="btn btn-secondary kg-center-btn" data-kg-center="1" title="Center graph & reset positions">
+            ${icon('center', { size: 16 })}
             <span>Center</span>
           </button>
-          <div class="segmented">
-            <button type="button" class="filter-btn mono" data-kg-zoom="out" title="Zoom out">${icon('subtract', { size: 13 })}</button>
+          <div class="segmented kg-zoom-seg">
+            <button type="button" class="filter-btn mono" data-kg-zoom="out" title="Zoom out">${icon('subtract', { size: 15 })}</button>
             <button type="button" class="filter-btn mono" data-kg-zoom="reset" title="Reset zoom">100%</button>
-            <button type="button" class="filter-btn mono" data-kg-zoom="in" title="Zoom in">${icon('add', { size: 13 })}</button>
+            <button type="button" class="filter-btn mono" data-kg-zoom="in" title="Zoom in">${icon('add', { size: 15 })}</button>
           </div>
         </div>
       </div>
@@ -517,7 +520,7 @@
           ${node.summary ? `<p class="body-muted" style="margin-top:0;flex-shrink:0">${esc(node.summary)}</p>` : ''}
           ${node.recordingId ? `
             <button type="button" class="btn btn-primary btn-sm" style="flex-shrink:0" data-kg-open="${esc(node.recordingId)}" data-kg-seek="${node.timestampSec || 0}">
-              ${icon('headphones', { size: 14 })}
+              ${icon('headphones', { size: 16 })}
               <span>${node.timestampSec ? `Open call at ${esc(node.meta?.split('·')[0]?.trim() || '')}` : 'Open call report'}</span>
             </button>` : ''}
           <div class="kg-links-head">Connected entities</div>

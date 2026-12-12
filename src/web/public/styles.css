@@ -472,7 +472,20 @@ body {
   transition: border-color 160ms var(--ease), transform 160ms var(--ease);
 }
 .kpi:hover { border-color: var(--hairline-strong); transform: translateY(-1px); }
-.kpi-label { font-size: 12px; color: var(--text-muted); display: flex; align-items: center; justify-content: space-between; }
+.kpi-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+}
+.kpi-label jigg-icon,
+.kpi-label .ui-icon {
+  color: var(--text-primary);
+  opacity: 0.88;
+}
 .kpi-value { font-family: var(--font-display); font-size: 30px; line-height: 1.05; font-weight: 400; font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
 .kpi-sub { font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 
@@ -532,7 +545,32 @@ h3 { font-size: 13px; font-weight: 500; color: var(--text-secondary); margin-bot
 }
 .list-row.clickable { cursor: pointer; transition: border-color 140ms var(--ease); }
 .list-row.clickable:hover { border-color: var(--hairline-strong); }
-.decision-row { border-left: 2px solid var(--accent); }
+.decision-row,
+.warn-row,
+.live-banner,
+.bm-card.pinned,
+.tr-line.playing {
+  position: relative;
+}
+.decision-row::before,
+.warn-row::before,
+.live-banner::before,
+.bm-card.pinned::before,
+.tr-line.playing::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  pointer-events: none;
+}
+.decision-row::before { background: var(--accent); }
+.warn-row::before { background: var(--status-warn); }
+.live-banner::before { background: var(--status-live); top: 14px; bottom: 14px; }
+.bm-card.pinned::before { background: var(--accent); top: 12px; bottom: 12px; }
+.tr-line.playing::before { background: var(--accent); left: 0; top: 6px; bottom: 6px; width: 2.5px; }
 .compact-row {
   display: flex;
   justify-content: space-between;
@@ -572,7 +610,6 @@ h3 { font-size: 13px; font-weight: 500; color: var(--text-secondary); margin-bot
 .live-banner {
   background: var(--surface);
   border: 1px solid var(--hairline-strong);
-  border-left: 3px solid var(--status-live);
   border-radius: 12px;
   padding: 16px 20px;
   display: flex;
@@ -664,7 +701,6 @@ h3 { font-size: 13px; font-weight: 500; color: var(--text-secondary); margin-bot
 .transcript-box { max-height: 440px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
 .tr-line { display: grid; grid-template-columns: 56px 140px 1fr; gap: 12px; padding: 8px 12px; border-radius: 6px; font-size: 13px; cursor: pointer; }
 .tr-line:hover, .tr-line.playing { background: var(--raised); }
-.tr-line.playing { box-shadow: inset 2px 0 0 var(--accent); }
 .tr-line.playing .tr-text { color: var(--text-primary); }
 .tr-speaker { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tr-text { color: var(--text-secondary); }
@@ -1118,9 +1154,6 @@ mark.tr-hit {
   padding: 0 4px;
   font-weight: 500;
 }
-.warn-row {
-  border-left: 2px solid var(--status-warn);
-}
 .snippet-list {
   margin-top: 10px;
   padding-top: 10px;
@@ -1147,9 +1180,6 @@ mark.tr-hit {
   flex-direction: column;
   gap: 8px;
   transition: border-color 140ms var(--ease);
-}
-.bm-card.pinned {
-  border-left: 2px solid var(--accent);
 }
 .bm-note {
   font-size: 13px;
@@ -1224,12 +1254,39 @@ mark.tr-hit {
 
 /* Call Knowledge Graph (.kg-*) */
 .kg-toolbar {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 252px;
+  gap: 16px;
   align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
   margin-bottom: 14px;
+}
+.kg-toolbar .tag-row {
+  gap: 8px;
+}
+.kg-toolbar .filter-btn {
+  height: 34px;
+  border-radius: 8px;
+}
+.kg-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+.kg-center-btn {
+  flex: 1;
+  height: 34px;
+  padding: 0 12px;
+  justify-content: center;
+}
+.kg-zoom-seg {
+  height: 34px;
+  padding: 3px;
+  flex-shrink: 0;
+}
+.kg-zoom-seg .filter-btn {
+  height: 26px;
+  padding: 0 9px;
 }
 .kg-layout {
   display: grid;
@@ -1238,6 +1295,7 @@ mark.tr-hit {
   align-items: stretch;
 }
 @media (max-width: 960px) {
+  .kg-toolbar,
   .kg-layout { grid-template-columns: 1fr; }
 }
 .kg-stage {
