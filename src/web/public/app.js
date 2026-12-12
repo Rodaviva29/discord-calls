@@ -287,8 +287,8 @@
     return `<svg viewBox="0 0 ${w} ${h}" class="svg-chart">
       <defs>
         <linearGradient id="dailyBarGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="var(--series-1)" stop-opacity="0.95" />
-          <stop offset="100%" stop-color="var(--series-4)" stop-opacity="0.55" />
+          <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.86" />
+          <stop offset="100%" stop-color="var(--series-3)" stop-opacity="0.38" />
         </linearGradient>
       </defs>
       ${grid}${bars}${labels}
@@ -320,8 +320,8 @@
     const area = `${line} L${pts[pts.length - 1].x.toFixed(1)},${baselineY} L${pts[0].x.toFixed(1)},${baselineY} Z`;
 
     const dots = pts.map(p => `
-      <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="8" fill="var(--text-primary)" fill-opacity="0.08" pointer-events="none" />
-      <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.5" fill="var(--surface)" stroke="var(--text-primary)" stroke-width="2" class="sentiment-dot" data-rec-id="${esc(p.pt.id)}" data-tip-title="${esc(p.pt.title)}" data-tip-meta="${p.pt.date} · ${p.pt.score}/100 · ${esc(p.pt.tone)}" />
+      <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="8" fill="var(--accent)" fill-opacity="0.12" pointer-events="none" />
+      <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.5" fill="var(--surface)" stroke="var(--accent)" stroke-width="2" class="sentiment-dot" data-rec-id="${esc(p.pt.id)}" data-tip-title="${esc(p.pt.title)}" data-tip-meta="${p.pt.date} · ${p.pt.score}/100 · ${esc(p.pt.tone)}" />
     `).join('');
 
     const xLabels = [0, trend.length - 1].map(i => {
@@ -332,13 +332,13 @@
     return `<svg viewBox="0 0 ${w} ${h}" class="svg-chart">
       <defs>
         <linearGradient id="sentAreaGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="var(--series-1)" stop-opacity="0.22" />
-          <stop offset="100%" stop-color="var(--series-1)" stop-opacity="0" />
+          <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.22" />
+          <stop offset="100%" stop-color="var(--accent)" stop-opacity="0" />
         </linearGradient>
       </defs>
       ${grid}
       <path d="${area}" fill="url(#sentAreaGrad)" />
-      <path d="${line}" fill="none" stroke="var(--series-1)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+      <path d="${line}" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
       ${dots}${xLabels}
     </svg>`;
   }
@@ -386,8 +386,8 @@
     const pins = (markers || []).map(m => {
       const ratio = Math.min(1, Math.max(0, (Number(m.timestamp_sec) || 0) / dur));
       const x = padX + ratio * cw;
-      return `<line x1="${x.toFixed(1)}" y1="${padT - 8}" x2="${x.toFixed(1)}" y2="${padT + ch}" stroke="var(--text-primary)" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.65" />
-              <circle cx="${x.toFixed(1)}" cy="${padT - 8}" r="4" fill="var(--surface)" stroke="var(--text-primary)" stroke-width="1.8" data-tip-title="${esc(m.label)}" data-tip-meta="${esc(m.timestamp_str)}${m.note ? ` · ${esc(m.note.slice(0, 60))}` : ''}" />`;
+      return `<line x1="${x.toFixed(1)}" y1="${padT - 8}" x2="${x.toFixed(1)}" y2="${padT + ch}" stroke="var(--node-bookmark)" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.7" />
+              <circle cx="${x.toFixed(1)}" cy="${padT - 8}" r="4" fill="var(--surface)" stroke="var(--node-bookmark)" stroke-width="1.8" data-tip-title="${esc(m.label)}" data-tip-meta="${esc(m.timestamp_str)}${m.note ? ` · ${esc(m.note.slice(0, 60))}` : ''}" />`;
     }).join('');
 
     const ticks = [0, 0.25, 0.5, 0.75, 1].map(f => {
@@ -399,12 +399,12 @@
     return `<svg viewBox="0 0 ${w} ${h}" class="svg-chart">
       <defs>
         <linearGradient id="callActGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="var(--series-1)" stop-opacity="0.9" />
-          <stop offset="100%" stop-color="var(--series-4)" stop-opacity="0.35" />
+          <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.82" />
+          <stop offset="100%" stop-color="var(--series-4)" stop-opacity="0.32" />
         </linearGradient>
       </defs>
       ${grid}${bars}
-      <path d="${curve}" fill="none" stroke="var(--series-1)" stroke-width="1.5" stroke-opacity="0.65" pointer-events="none" />
+      <path d="${curve}" fill="none" stroke="var(--accent)" stroke-width="1.5" stroke-opacity="0.7" pointer-events="none" />
       ${pins}${ticks}
     </svg>`;
   }
@@ -1828,7 +1828,7 @@
         ctx.clearRect(0, 0, w, h);
 
         const styles = getComputedStyle(document.documentElement);
-        const activeColor = styles.getPropertyValue('--series-1').trim() || '#f4f4f6';
+        const activeColor = styles.getPropertyValue('--accent').trim() || '#818cf8';
         const dimColor = styles.getPropertyValue('--series-4').trim() || '#63636e';
         const axisColor = styles.getPropertyValue('--hairline').trim() || 'rgba(255,255,255,0.08)';
 
@@ -2385,7 +2385,7 @@
                 <span class="share-name">${esc(r.guildName)}</span>
                 <span class="mono muted">${r.recentCreations} / ${r.maxPerMin} per min · cooldown ${(r.userCooldownMs / 1000).toFixed(0)}s</span>
               </div>
-              <div class="share-track"><div class="share-fill" style="width:${pct}%;background:${pct > 80 ? 'var(--series-1)' : 'var(--series-3)'}"></div></div>
+              <div class="share-track"><div class="share-fill" style="width:${pct}%;background:${pct > 80 ? 'var(--status-warn)' : 'var(--accent)'}"></div></div>
             </div>
           `;
         }).join('')
@@ -2419,7 +2419,7 @@
             : '';
           const isWarn = ev.event_type === 'rate_limit_hit' || ev.event_type === 'user_blacklisted';
           return `
-            <div class="list-row ${isWarn ? 'decision-row' : ''}">
+            <div class="list-row ${isWarn ? 'warn-row' : ''}">
               <div class="row-between">
                 <div class="row-gap">
                   ${eventIcon(ev.event_type)}

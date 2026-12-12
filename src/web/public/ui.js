@@ -388,7 +388,7 @@
       <div class="kg-toolbar">
         <div class="tag-row" data-kg-filters>
           <button type="button" class="filter-btn active" data-kg-type="all">All (${rawNodes.length})</button>
-          ${availableTypes.map(t => `<button type="button" class="filter-btn" data-kg-type="${t}"><span class="kg-shape-dot shape-${typeMeta[t].shape}"></span>${typeMeta[t].label} (${byType.get(t).length})</button>`).join('')}
+          ${availableTypes.map(t => `<button type="button" class="filter-btn" data-kg-type="${t}"><span class="kg-shape-dot type-${t} shape-${typeMeta[t].shape}"></span>${typeMeta[t].label} (${byType.get(t).length})</button>`).join('')}
         </div>
         <div class="row-gap">
           <button type="button" class="btn btn-secondary btn-sm" data-kg-center="1" title="Center graph & reset positions">
@@ -456,11 +456,12 @@
 
         const bothVisible = visibleSet.has(e.source) && visibleSet.has(e.target);
         const isConnected = focusId && (e.source === focusId || e.target === focusId);
-        const opacity = isConnected ? 0.88 : bothVisible ? 0.22 : 0.04;
+        const opacity = isConnected ? 0.85 : bothVisible ? 0.2 : 0.04;
+        const edgeStroke = isConnected ? 'var(--accent)' : 'var(--text-primary)';
         const dash = e.relation === 'bookmarked' || e.relation === 'marked' ? 'stroke-dasharray="4 3"' : '';
         const dx = sameCol ? 42 : Math.max(36, (x2 - x1) * 0.45);
         const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
-        return `<path d="${d}" fill="none" stroke="var(--text-primary)" stroke-opacity="${opacity}" stroke-width="${isConnected ? 1.8 : 1.1}" ${dash} />`;
+        return `<path d="${d}" fill="none" stroke="${edgeStroke}" stroke-opacity="${opacity}" stroke-width="${isConnected ? 1.8 : 1.1}" ${dash} />`;
       }).join('');
 
       const nodesHtml = rawNodes.map(n => {
@@ -474,14 +475,15 @@
         const shortLabel = n.label.length > 18 ? `${n.label.slice(0, 16)}…` : n.label;
 
         const fill = isSelected ? 'var(--btn-primary-bg)' : isHovered ? 'var(--raised)' : 'var(--surface)';
-        const stroke = isSelected ? 'var(--btn-primary-bg)' : (isHovered || (focusId && isNeighbor)) ? 'var(--hairline-strong)' : 'var(--hairline)';
+        const stroke = isSelected ? 'var(--btn-primary-bg)' : isHovered ? 'var(--accent-border)' : (focusId && isNeighbor) ? 'var(--hairline-strong)' : 'var(--hairline)';
         const fg = isSelected ? 'var(--btn-primary-fg)' : 'var(--text-primary)';
+        const glyphColor = isSelected ? 'var(--btn-primary-fg)' : `var(--node-${n.type}, var(--text-primary))`;
         const mutedFg = isSelected ? 'var(--btn-primary-fg)' : 'var(--text-muted)';
 
         return `
           <g class="kg-node" data-node-id="${esc(n.id)}" transform="translate(${p.x.toFixed(1)},${p.y.toFixed(1)})" style="opacity:${opacity};cursor:grab">
             <rect x="${-cardW / 2}" y="${-cardH / 2}" width="${cardW}" height="${cardH}" rx="10" fill="${fill}" stroke="${stroke}" stroke-width="${isSelected ? 1.6 : 1.1}" />
-            <g transform="translate(${-cardW / 2 + 18}, 0)">${renderGlyph(n.type, fg)}</g>
+            <g transform="translate(${-cardW / 2 + 18}, 0)">${renderGlyph(n.type, glyphColor)}</g>
             <text x="${-cardW / 2 + 32}" y="4" fill="${fg}" font-size="12" font-weight="${isSelected ? 600 : 500}" font-family="Inter, sans-serif">${esc(shortLabel)}</text>
             <text x="${cardW / 2 - 12}" y="4" text-anchor="end" fill="${mutedFg}" fill-opacity="0.8" font-size="10.5" font-family="JetBrains Mono, monospace">${deg}</text>
           </g>
@@ -505,24 +507,24 @@
 
       const typeLabel = (typeMeta[node.type]?.label || node.type).replace(/s$/, '');
       inspectorEl.innerHTML = `
-        <div class="stack" style="gap:10px">
-          <div class="row-between">
-            <span class="tag tag-strong">${esc(typeLabel)}</span>
+        <div class="kg-inspector-inner">
+          <div class="row-between" style="flex-shrink:0">
+            <span class="tag tag-strong head-with-icon"><span class="kg-shape-dot type-${esc(node.type)} shape-${typeMeta[node.type]?.shape || 'circle'}"></span><span>${esc(typeLabel)}</span></span>
             <span class="muted mono" style="font-size:11px">${neighbors.length} link(s)</span>
           </div>
-          <div class="item-title" style="font-size:15px">${esc(node.label)}</div>
-          ${node.meta ? `<div class="muted mono" style="font-size:12px">${esc(node.meta)}</div>` : ''}
-          ${node.summary ? `<p class="body-muted" style="margin-top:0">${esc(node.summary)}</p>` : ''}
+          <div class="item-title" style="font-size:15px;flex-shrink:0">${esc(node.label)}</div>
+          ${node.meta ? `<div class="muted mono" style="font-size:12px;flex-shrink:0">${esc(node.meta)}</div>` : ''}
+          ${node.summary ? `<p class="body-muted" style="margin-top:0;flex-shrink:0">${esc(node.summary)}</p>` : ''}
           ${node.recordingId ? `
-            <button type="button" class="btn btn-primary btn-sm" data-kg-open="${esc(node.recordingId)}" data-kg-seek="${node.timestampSec || 0}">
+            <button type="button" class="btn btn-primary btn-sm" style="flex-shrink:0" data-kg-open="${esc(node.recordingId)}" data-kg-seek="${node.timestampSec || 0}">
               ${icon('headphones', { size: 14 })}
               <span>${node.timestampSec ? `Open call at ${esc(node.meta?.split('·')[0]?.trim() || '')}` : 'Open call report'}</span>
             </button>` : ''}
           <div class="kg-links-head">Connected entities</div>
-          <div class="stack" style="gap:6px;max-height:220px;overflow-y:auto">
+          <div class="kg-links-list">
             ${neighbors.map(nb => `
               <button type="button" class="kg-link-item" data-kg-select="${esc(nb.id)}">
-                <span class="kg-shape-dot shape-${typeMeta[nb.type]?.shape || 'circle'}"></span>
+                <span class="kg-shape-dot type-${esc(nb.type)} shape-${typeMeta[nb.type]?.shape || 'circle'}"></span>
                 <span class="kg-link-text">${esc(nb.label)}</span>
                 <span class="muted" style="font-size:11px">${esc((typeMeta[nb.type]?.label || nb.type).replace(/s$/, ''))}</span>
               </button>
@@ -709,9 +711,9 @@
     const wordEl = document.getElementById('footerAsciiWordmark');
     if (!stage || !waveEl || !wordEl) return;
 
-    const cols = 108;
-    const wordRows = 13;
-    const waveRows = 4;
+    const cols = 58;
+    const wordRows = 8;
+    const waveRows = 3;
     const ramp = ' .:-=+*#%@';
     const wordRamp = ' .,:;+=*#%8@$';
     const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
