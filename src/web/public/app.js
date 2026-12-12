@@ -253,7 +253,7 @@
     const gap = 5;
     const bw = Math.max(5, (cw - gap * (daily.length - 1)) / daily.length);
 
-    const gridTicks = [0, 0.5, 1];
+    const gridTicks = maxVal < 2 ? [0, 1] : [0, 0.5, 1];
     const grid = gridTicks.map(f => {
       const y = padT + ch * (1 - f);
       const val = Math.round(maxVal * f);
