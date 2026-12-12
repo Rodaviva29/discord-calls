@@ -91,27 +91,27 @@
       </div>
 
       <div class="sidebar-bottom">
-        <div class="sidebar-status-card">
-          <span class="status-pulse" id="botStatusPulse"></span>
-          <span id="botMeta" class="sidebar-meta mono">Connecting…</span>
+        <div class="sidebar-status-line">
+          <div class="sidebar-status-left">
+            <span class="status-pulse" id="botStatusPulse"></span>
+            <span id="botMeta" class="sidebar-meta">Connecting…</span>
+          </div>
+          <span id="botPing" class="sidebar-ping mono"></span>
         </div>
 
-        <div class="sidebar-controls">
-          <button id="themeToggle" class="sidebar-ctl-btn" type="button" title="Switch color theme">
-            <jigg-icon name="weather-moon" variant="outline" size="15" animate="hover"></jigg-icon>
-            <span id="themeToggleLabel">Light</span>
-          </button>
-          <button id="soundToggle" class="sidebar-ctl-btn" type="button" title="Toggle Jiggicons hover SFX">
-            <jigg-icon name="bell" variant="outline" size="15" animate="hover"></jigg-icon>
-            <span id="soundToggleLabel">Muted</span>
-          </button>
-        </div>
-
-        <div class="sidebar-profile-row">
-          <div id="userBadge" class="user-badge hidden"></div>
-          <button id="logoutBtn" class="icon-btn hidden" type="button" title="Sign out">
-            <jigg-icon name="door" variant="outline" size="16" animate="hover"></jigg-icon>
-          </button>
+        <div class="sidebar-dock">
+          <div id="userBadge" class="user-badge-inline hidden"></div>
+          <div class="dock-actions">
+            <button id="themeToggle" class="dock-btn" type="button" title="Switch light / dark theme" aria-label="Switch theme">
+              <jigg-icon name="weather-moon" variant="outline" size="16" animate="hover"></jigg-icon>
+            </button>
+            <button id="soundToggle" class="dock-btn" type="button" title="Toggle Jiggicons hover SFX" aria-label="Toggle icon sound">
+              <jigg-icon name="bell" variant="outline" size="16" animate="hover"></jigg-icon>
+            </button>
+            <button id="logoutBtn" class="dock-btn hidden" type="button" title="Sign out" aria-label="Sign out">
+              <jigg-icon name="door" variant="outline" size="16" animate="hover"></jigg-icon>
+            </button>
+          </div>
         </div>
       </div>
     </aside>
@@ -130,11 +130,6 @@
                 <div class="footer-title">Discord Calls</div>
                 <div class="footer-sub">Dynamic voice channels &amp; AI call intelligence</div>
               </div>
-            </div>
-            <div class="footer-badges">
-              <span class="tag mono">PostgreSQL</span>
-              <span class="tag mono">Better Auth</span>
-              <span class="tag mono">Jiggicons</span>
             </div>
             <div class="footer-links">
               <a href="#/overview">Overview</a>

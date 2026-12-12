@@ -187,7 +187,10 @@
     const online = statusData.botTag !== 'Offline';
     $('botStatusDot').classList.toggle('online', online);
     $('botStatusPulse')?.classList.toggle('online', online);
-    $('botMeta').textContent = `${statusData.botTag} · ${statusData.pingMs >= 0 ? `${statusData.pingMs}ms` : 'offline'}`;
+    $('botMeta').textContent = statusData.botTag || 'Offline';
+    if ($('botPing')) {
+      $('botPing').textContent = statusData.pingMs >= 0 ? `${statusData.pingMs}ms` : 'offline';
+    }
     const livePill = $('liveNavPill');
     if (livePill) {
       const activeCount = (statusData.activeRecordings || []).length;
@@ -813,7 +816,7 @@
         <div class="kpi"><span class="kpi-label">Bookmarks</span><span class="kpi-value mono">${st.bookmarks}</span></div>
       </section>
 
-      <section class="section">
+      <section class="section section-graph">
         <div id="globalKgHost"></div>
       </section>
     `;
@@ -1231,7 +1234,7 @@
 
       <!-- TAB 2: CALL KNOWLEDGE GRAPH -->
       <div id="recTabGraph" class="${tab === 'graph' ? '' : 'hidden'}">
-        <section class="section">
+        <section class="section section-graph">
           <div class="section-head">
             <h2 class="head-with-icon">${UI.icon('globe', { size: 16 })}<span>Call knowledge graph</span></h2>
             <span class="tag">Speakers · Topics · Decisions · Bookmarks</span>
@@ -2162,10 +2165,12 @@
               <input id="cfgBlMs" type="number" min="10000" max="3600000" class="input" value="${s.antiAbuseBlacklistMs ?? 300000}" />
             </div>
           </div>
-          <div style="margin-top:16px">
-            <button type="submit" class="btn btn-primary">${UI.icon('saved', { size: 15 })}<span>Save settings</span></button>
-          </div>
         </section>
+
+        <div class="settings-actions">
+          <button type="submit" class="btn btn-primary">${UI.icon('saved', { size: 15 })}<span>Save settings</span></button>
+          <span class="muted" style="font-size:12px">Applies live across all active voice channels</span>
+        </div>
       </form>
 
       <div class="grid-2">
@@ -2301,19 +2306,23 @@
   // ---- Init ----
   async function init() {
     const savedTheme = localStorage.getItem('dc_theme') || 'dark';
-    document.documentElement.setAttribute('data-theme', savedTheme);
-    $('themeToggleLabel').textContent = savedTheme === 'dark' ? 'Light' : 'Dark';
+    const syncThemeUi = (t) => {
+      document.documentElement.setAttribute('data-theme', t);
+      $('themeToggle').title = t === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
+      $('themeToggle').classList.toggle('active', t === 'light');
+    };
+    syncThemeUi(savedTheme);
 
     $('themeToggle').onclick = () => {
       const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-      document.documentElement.setAttribute('data-theme', next);
       localStorage.setItem('dc_theme', next);
-      $('themeToggleLabel').textContent = next === 'dark' ? 'Light' : 'Dark';
+      syncThemeUi(next);
     };
 
     const syncSoundUi = () => {
       const on = UI.isSoundEnabled();
-      $('soundToggleLabel').textContent = on ? 'SFX on' : 'Muted';
+      $('soundToggle').title = on ? 'Mute Jiggicons hover SFX' : 'Enable Jiggicons hover SFX';
+      $('soundToggle').classList.toggle('active', on);
       UI.setSoundEnabled(on);
     };
     syncSoundUi();
