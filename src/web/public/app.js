@@ -3776,6 +3776,20 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
     }
 
     $('newChatSessionBtn').onclick = async () => {
+      if (state.chatMessages.length === 0) {
+        inputEl.focus();
+        showToast('Current chat is already empty', { type: 'info' });
+        return;
+      }
+      const existingEmpty = state.chatSessions.find(s => Number(s.message_count || 0) === 0);
+      if (existingEmpty) {
+        state.chatSessionId = existingEmpty.id;
+        state.chatMessages = [];
+        paintSessions();
+        paintMessages(false);
+        inputEl.focus();
+        return;
+      }
       const created = await api('/api/chat/sessions', {
         method: 'POST',
         body: { guildId: state.selectedGuildId || null, recordingId: state.chatRecordingId || null, title: 'New chat' }
@@ -4250,7 +4264,21 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
 
     window.addEventListener('hashchange', renderCurrentRoute);
 
-    const authStatus = await fetch('/api/auth/me', { credentials: 'same-origin' }).then(r => r.json());
+    // Wait for <jigg-icon> custom elements to finish registering before revealing the shell
+    // so sidebar icons never flash empty and pop back in on refresh.
+    const iconsReady = window.customElements?.whenDefined
+      ? Promise.race([
+          window.customElements.whenDefined('jigg-icon'),
+          new Promise(resolve => setTimeout(resolve, 1500))
+        ])
+      : Promise.resolve();
+
+    const [authStatus] = await Promise.all([
+      fetch('/api/auth/me', { credentials: 'same-origin' }).then(r => r.json()),
+      iconsReady
+    ]);
+    syncSoundUi();
+
     if (authStatus.authenticated) {
       showApp(authStatus);
       await loadBootstrap();

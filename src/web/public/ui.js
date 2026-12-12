@@ -458,12 +458,12 @@
 
         const bothVisible = visibleSet.has(e.source) && visibleSet.has(e.target);
         const isConnected = focusId && (e.source === focusId || e.target === focusId);
-        const opacity = isConnected ? 0.85 : bothVisible ? 0.2 : 0.04;
-        const edgeStroke = isConnected ? 'var(--accent)' : 'var(--text-primary)';
-        const dash = e.relation === 'bookmarked' || e.relation === 'marked' ? 'stroke-dasharray="4 3"' : '';
-        const dx = sameCol ? 42 : Math.max(36, (x2 - x1) * 0.45);
+        const opacity = isConnected ? 0.56 : bothVisible ? (focusId ? 0.08 : 0.16) : 0.03;
+        const edgeStroke = isConnected ? 'var(--accent)' : 'var(--text-muted)';
+        const dash = e.relation === 'bookmarked' || e.relation === 'marked' ? 'stroke-dasharray="2.5 4"' : '';
+        const dx = sameCol ? 38 : Math.max(48, (x2 - x1) * 0.5);
         const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
-        return `<path d="${d}" fill="none" stroke="${edgeStroke}" stroke-opacity="${opacity}" stroke-width="${isConnected ? 1.8 : 1.1}" ${dash} />`;
+        return `<path d="${d}" fill="none" stroke="${edgeStroke}" stroke-opacity="${opacity}" stroke-width="${isConnected ? 1.3 : 0.9}" stroke-linecap="round" ${dash} />`;
       }).join('');
 
       const nodesHtml = rawNodes.map(n => {

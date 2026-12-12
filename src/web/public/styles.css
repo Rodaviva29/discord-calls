@@ -1207,13 +1207,13 @@ button:hover .jigg-bonus-sign-out {
   color: var(--text-muted);
 }
 
-/* Call Chat Workspace (.chat-*) — Full-width Page, Vertically Centered Chat Card */
+/* Call Chat Workspace (.chat-*) — Top-Aligned with Other Tabs, Taller Full-Height Layout */
 .chat-page-wrap {
   width: 100%;
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 24px;
   min-height: 0;
 }
 .chat-workspace {
@@ -1221,8 +1221,11 @@ button:hover .jigg-bonus-sign-out {
   grid-template-columns: 248px minmax(0, 1fr);
   gap: 16px;
   width: 100%;
-  height: clamp(520px, calc(100vh - 250px), 780px);
-  margin: auto 0;
+  flex: 1;
+  min-height: 660px;
+  height: calc(100vh - 190px);
+  max-height: 980px;
+  margin: 0;
 }
 
 /* Custom Multi-Select Dropdown (.cmultiselect) */
@@ -2589,8 +2592,8 @@ mark.tr-hit {
 }
 .kg-stage {
   background-color: var(--bg);
-  background-image: radial-gradient(var(--canvas-dot) 1.1px, transparent 1.1px);
-  background-size: 20px 20px;
+  background-image: radial-gradient(var(--canvas-dot) 0.9px, transparent 0.9px);
+  background-size: 24px 24px;
   border: 1px solid var(--hairline);
   border-radius: 12px;
   overflow: hidden;
@@ -2601,6 +2604,25 @@ mark.tr-hit {
   cursor: grab;
 }
 .kg-stage.grabbing { cursor: grabbing; }
+.kg-edges path {
+  transition: stroke-opacity 180ms var(--ease), stroke-width 180ms var(--ease);
+}
+jigg-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 0;
+}
+.nav-item jigg-icon,
+.nav-item .nav-bonus-icon {
+  width: 20px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
 .nav-bonus-icon { display: inline-flex; align-items: center; justify-content: center; }
 .kg-svg {
   width: 100%;
