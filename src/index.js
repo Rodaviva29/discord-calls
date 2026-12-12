@@ -4,6 +4,7 @@ const { Client, GatewayIntentBits, Collection } = require('discord.js');
 const { loadEvents } = require('./handlers/eventHandler');
 const { loadCommands } = require('./handlers/commandHandler');
 const VoiceRecorder = require('./managers/VoiceRecorder');
+const MultiBotOrchestrator = require('./managers/MultiBotOrchestrator');
 const db = require('./db/database');
 const config = require('./config/bot');
 
@@ -63,6 +64,9 @@ client.getVoiceRecorder = function (guildId) {
     return state.voiceRecorder;
 };
 
+// Multi-bot voice recording orchestrator
+client.orchestrator = new MultiBotOrchestrator(client);
+
 // Rate limit tracking
 client.rateLimits = {
     channelCreations: new Map(),
@@ -116,6 +120,9 @@ async function gracefulShutdown(signal) {
     } catch (error) {
         console.error('[Shutdown] Error during cleanup:', error);
     } finally {
+        if (client.orchestrator) {
+            await client.orchestrator.shutdownAll().catch(() => {});
+        }
         if (client.webServer) {
             try { client.webServer.close(); } catch {}
         }

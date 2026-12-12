@@ -221,5 +221,13 @@
     "questionField": "Pergunta",
     "sourcesField": "Fontes dos áudios gravados",
     "footer": "Baseado apenas em {count} gravação(ões) · {provider}"
+  },
+  "transcribeAudio": {
+    "title": "Transcrição de Áudio",
+    "noAudio": "Esta mensagem não contém uma mensagem de voz nem ficheiro de áudio.",
+    "tooLarge": "O ficheiro de áudio excede o limite de {maxMb} MB para transcrição.",
+    "authorField": "Enviado por",
+    "fileField": "Áudio",
+    "failed": "Não foi possível transcrever o áudio: `{error}`"
   }
 }

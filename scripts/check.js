@@ -211,7 +211,11 @@ function createMockPgPool() {
         recording_participants: [],
         recording_markers: [],
         voice_events: [],
-        nextMarkerId: 1
+        chat_sessions: new Map(),
+        chat_messages: [],
+        worker_bots: new Map(),
+        nextMarkerId: 1,
+        nextChatMsgId: 1
     };
 
     async function query(sql, params = []) {
@@ -470,6 +474,105 @@ function createMockPgPool() {
             }));
             return { rows, rowCount: rows.length };
         }
+        if (s.startsWith('INSERT INTO chat_sessions')) {
+            const row = {
+                id: params[0],
+                guild_id: params[1],
+                recording_id: params[2],
+                title: params[3],
+                created_at: params[4],
+                updated_at: params[4]
+            };
+            state.chat_sessions.set(row.id, row);
+            return { rows: [row], rowCount: 1 };
+        }
+        if (s.startsWith('SELECT s.id, s.guild_id, s.recording_id, s.title')) {
+            let rows = [...state.chat_sessions.values()];
+            if (s.includes('s.guild_id = $1')) rows = rows.filter(r => r.guild_id === params[0]);
+            rows.sort((a, b) => b.updated_at - a.updated_at);
+            return {
+                rows: rows.map(r => ({
+                    ...r,
+                    message_count: state.chat_messages.filter(m => m.session_id === r.id).length
+                })),
+                rowCount: rows.length
+            };
+        }
+        if (s.startsWith('SELECT id, guild_id, recording_id, title, created_at, updated_at FROM chat_sessions')) {
+            const row = state.chat_sessions.get(params[0]);
+            return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
+        }
+        if (s.startsWith('UPDATE chat_sessions SET updated_at = $1 WHERE id = $2')) {
+            const row = state.chat_sessions.get(params[1]);
+            if (row) row.updated_at = params[0];
+            return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
+        }
+        if (s.startsWith('UPDATE chat_sessions SET')) {
+            const id = params[params.length - 1];
+            const row = state.chat_sessions.get(id);
+            if (row) {
+                let idx = 0;
+                if (s.includes('title = $')) row.title = params[idx++];
+                if (s.includes('recording_id = $')) row.recording_id = params[idx++];
+                row.updated_at = params[idx++];
+            }
+            return { rows: row ? [row] : [], rowCount: row ? 1 : 0 };
+        }
+        if (s.startsWith('DELETE FROM chat_sessions WHERE id = $1')) {
+            const ok = state.chat_sessions.delete(params[0]);
+            state.chat_messages = state.chat_messages.filter(m => m.session_id !== params[0]);
+            return { rows: [], rowCount: ok ? 1 : 0 };
+        }
+        if (s.startsWith('INSERT INTO chat_messages')) {
+            const row = {
+                id: state.nextChatMsgId++,
+                session_id: params[0],
+                role: params[1],
+                content: params[2],
+                refusal: Boolean(params[3]),
+                citations_json: JSON.parse(params[4] || '[]'),
+                recordings_searched: Number(params[5]) || 0,
+                provider: params[6] || '',
+                created_at: params[7]
+            };
+            state.chat_messages.push(row);
+            return { rows: [row], rowCount: 1 };
+        }
+        if (s.startsWith('SELECT id, session_id, role, content, refusal')) {
+            const rows = state.chat_messages.filter(m => m.session_id === params[0]).sort((a, b) => a.id - b.id);
+            return { rows, rowCount: rows.length };
+        }
+        if (s.startsWith('INSERT INTO worker_bots')) {
+            const row = {
+                id: params[0],
+                label: params[1],
+                bot_user_id: params[2],
+                bot_tag: params[3],
+                avatar_url: params[4],
+                token_enc: params[5],
+                auto_start: Boolean(params[6]),
+                created_at: params[7]
+            };
+            state.worker_bots.set(row.id, row);
+            return { rows: [row], rowCount: 1 };
+        }
+        if (s.startsWith('SELECT id, label, bot_user_id, bot_tag')) {
+            const rows = [...state.worker_bots.values()].sort((a, b) => a.created_at - b.created_at);
+            return { rows, rowCount: rows.length };
+        }
+        if (s.startsWith('UPDATE worker_bots SET')) {
+            const row = state.worker_bots.get(params[3]);
+            if (row) {
+                if (params[0]) row.bot_user_id = params[0];
+                if (params[1]) row.bot_tag = params[1];
+                if (params[2]) row.avatar_url = params[2];
+            }
+            return { rows: [], rowCount: row ? 1 : 0 };
+        }
+        if (s.startsWith('DELETE FROM worker_bots WHERE id = $1')) {
+            const ok = state.worker_bots.delete(params[0]);
+            return { rows: [], rowCount: ok ? 1 : 0 };
+        }
         if (s.startsWith('SELECT "accountId" FROM "account"')) {
             return { rows: [], rowCount: 0 };
         }
@@ -605,9 +708,32 @@ async function runDbAndWebTests() {
         null
     );
 
-    // Boot Web Panel HTTP server with Better Auth initialized
+    // Boot Web Panel HTTP server with Better Auth + Multi-Bot Orchestrator initialized
+    const MultiBotOrchestrator = require('../src/managers/MultiBotOrchestrator');
+    const mockWebClient = {
+        user: { id: 'bot_0', tag: 'PrimaryBot#0001', displayAvatarURL: () => null },
+        guilds: {
+            cache: new Map([[
+                'guild_1',
+                {
+                    id: 'guild_1',
+                    name: 'CI Guild',
+                    channels: {
+                        cache: new Map([
+                            ['vc_1', { id: 'vc_1', name: 'Room A', members: { size: 2 } }],
+                            ['vc_2', { id: 'vc_2', name: 'Room B', members: { size: 3 } }]
+                        ])
+                    }
+                }
+            ]])
+        },
+        guildState: new Map(),
+        getGuildState: () => ({ settings: {} })
+    };
+    mockWebClient.orchestrator = new MultiBotOrchestrator(mockWebClient, { simulationMode: true });
+
     const { startWebServer } = require('../src/web/server');
-    const server = await startWebServer(null, { port: 0, host: '127.0.0.1', skipAuthMigrations: true });
+    const server = await startWebServer(mockWebClient, { port: 0, host: '127.0.0.1', skipAuthMigrations: true });
     const { port } = server.address();
     const base = `http://127.0.0.1:${port}`;
     process.env.BETTER_AUTH_URL = base;
@@ -743,19 +869,75 @@ async function runDbAndWebTests() {
         const qaOkJson = JSON.parse(qaOkText);
         assert.strictEqual(qaOkJson.answered, true);
         assert.strictEqual(qaOkJson.groundedOnlyRefusal, false);
+        assert(qaOkJson.sessionId, 'Expected auto-created chat sessionId');
         assert(qaOkJson.citations.length >= 1, 'Expected citations from recorded call');
         assert(qaOkJson.answer.toLowerCase().includes('launch'));
+
+        // Verify multi-session chat history endpoints
+        const sessListRes = await fetch(`${base}/api/chat/sessions?guildId=guild_1`, { headers: authHeaders });
+        assert.strictEqual(sessListRes.status, 200);
+        const sessListJson = await sessListRes.json();
+        assert(sessListJson.items.some(s => s.id === qaOkJson.sessionId && s.message_count >= 2));
+
+        const sessDetailRes = await fetch(`${base}/api/chat/sessions/${encodeURIComponent(qaOkJson.sessionId)}`, { headers: authHeaders });
+        assert.strictEqual(sessDetailRes.status, 200);
+        const sessDetail = await sessDetailRes.json();
+        assert.strictEqual(sessDetail.messages.length, 2);
 
         const qaRefuseRes = await fetch(`${base}/api/chat/ask`, {
             method: 'POST',
             headers: { ...authHeaders, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ guildId: 'guild_1', question: 'What is the capital of France?' })
+            body: JSON.stringify({ guildId: 'guild_1', sessionId: qaOkJson.sessionId, question: 'What is the capital of France?' })
         });
         assert.strictEqual(qaRefuseRes.status, 200);
         const qaRefuseJson = await qaRefuseRes.json();
         assert.strictEqual(qaRefuseJson.answered, false);
         assert.strictEqual(qaRefuseJson.groundedOnlyRefusal, true);
         assert.strictEqual(qaRefuseJson.citations.length, 0);
+
+        // Verify Multi-Bot Orchestration fleet (spawn 2 workers + record 2 rooms simultaneously in same guild)
+        const w1Res = await fetch(`${base}/api/fleet/workers`, {
+            method: 'POST',
+            headers: { ...authHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ label: 'Worker Alpha' })
+        });
+        assert.strictEqual(w1Res.status, 201);
+        const w1 = await w1Res.json();
+        const w2Res = await fetch(`${base}/api/fleet/workers`, {
+            method: 'POST',
+            headers: { ...authHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ label: 'Worker Beta' })
+        });
+        assert.strictEqual(w2Res.status, 201);
+        const w2 = await w2Res.json();
+
+        const recA = await fetch(`${base}/api/fleet/record/start`, {
+            method: 'POST',
+            headers: { ...authHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ guildId: 'guild_1', channelId: 'vc_1', workerId: w1.id })
+        });
+        assert.strictEqual(recA.status, 200);
+        await recA.json();
+        const recB = await fetch(`${base}/api/fleet/record/start`, {
+            method: 'POST',
+            headers: { ...authHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ guildId: 'guild_1', channelId: 'vc_2', workerId: w2.id })
+        });
+        assert.strictEqual(recB.status, 200);
+        await recB.json();
+
+        const fleetRes = await fetch(`${base}/api/fleet?guildId=guild_1`, { headers: authHeaders });
+        assert.strictEqual(fleetRes.status, 200);
+        const fleetJson = await fleetRes.json();
+        assert.strictEqual(fleetJson.summary.activeRecordings, 2, 'Expected 2 simultaneous recordings in same guild');
+
+        const stopA = await fetch(`${base}/api/fleet/record/control`, {
+            method: 'POST',
+            headers: { ...authHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ guildId: 'guild_1', workerId: w1.id, action: 'stop' })
+        });
+        assert.strictEqual(stopA.status, 200);
+        await stopA.json();
 
         // Verify skeleton numbering format helpers (digits, zero-padded, roman)
         const ChannelManager = require('../src/managers/ChannelManager');

@@ -178,14 +178,18 @@ async function handleApiRequest(req, res, urlObj, client) {
         let activeSkeletons = 0;
         const activeRecordings = [];
 
-        if (client?.guildState) {
+        if (client?.orchestrator) {
+            const fleetSessions = client.orchestrator.getAllActiveSessions(allowedGuildIds, null);
+            for (const s of fleetSessions) activeRecordings.push(s);
+        } else if (client?.guildState) {
             for (const [gid, st] of client.guildState) {
                 if (!auth.canAccessGuild(allowedGuildIds, gid)) continue;
-                activeOffices += st.offices?.size || 0;
-                activeSkeletons += st.skeletons?.size || 0;
                 if (st.voiceRecorder?.isRecording()) {
                     const g = client.guilds?.cache?.get(gid);
                     activeRecordings.push({
+                        sessionKey: `primary:${gid}`,
+                        workerId: 'primary',
+                        workerLabel: 'Primary Bot',
                         guildId: gid,
                         guildName: g?.name || gid,
                         channelId: st.voiceRecorder.getActiveChannelId(),
@@ -197,6 +201,13 @@ async function handleApiRequest(req, res, urlObj, client) {
                         markers: st.voiceRecorder.getMarkers().length
                     });
                 }
+            }
+        }
+        if (client?.guildState) {
+            for (const [gid, st] of client.guildState) {
+                if (!auth.canAccessGuild(allowedGuildIds, gid)) continue;
+                activeOffices += st.offices?.size || 0;
+                activeSkeletons += st.skeletons?.size || 0;
             }
         }
 
@@ -387,6 +398,63 @@ async function handleApiRequest(req, res, urlObj, client) {
         return sendJson(res, 200, { ...audit, activeBlacklist, rateLimitStats });
     }
 
+    // ---- Chat Sessions CRUD (Multi-Session Grounded Chat History) ----
+    if (pathname === '/api/chat/sessions' && method === 'GET') {
+        const requestedGuildId = urlObj.searchParams.get('guildId') || null;
+        if (requestedGuildId && !auth.canAccessGuild(allowedGuildIds, requestedGuildId)) {
+            return sendJson(res, 403, { error: 'Forbidden: you do not manage this server' });
+        }
+        const items = await db.listChatSessions({ guildIds: allowedGuildIds, guildId: requestedGuildId, limit: 50 });
+        return sendJson(res, 200, { items });
+    }
+
+    if (pathname === '/api/chat/sessions' && method === 'POST') {
+        try {
+            const body = await readJsonBody(req);
+            const requestedGuildId = body.guildId ? String(body.guildId) : null;
+            if (requestedGuildId && !auth.canAccessGuild(allowedGuildIds, requestedGuildId)) {
+                return sendJson(res, 403, { error: 'Forbidden: you do not manage this server' });
+            }
+            const created = await db.createChatSession({
+                guildId: requestedGuildId,
+                recordingId: body.recordingId ? String(body.recordingId) : null,
+                title: body.title || 'New chat'
+            });
+            return sendJson(res, 201, created);
+        } catch (err) {
+            return sendJson(res, 400, { error: err.message });
+        }
+    }
+
+    const chatSessionMatch = pathname.match(/^\/api\/chat\/sessions\/([^/]+)$/);
+    if (chatSessionMatch) {
+        const sessionId = decodeURIComponent(chatSessionMatch[1]);
+        const existing = await db.getChatSession(sessionId);
+        if (!existing) return sendJson(res, 404, { error: 'Chat session not found' });
+        if (existing.guild_id && !auth.canAccessGuild(allowedGuildIds, existing.guild_id)) {
+            return sendJson(res, 403, { error: 'Forbidden' });
+        }
+        if (method === 'GET') {
+            return sendJson(res, 200, existing);
+        }
+        if (method === 'PATCH') {
+            try {
+                const body = await readJsonBody(req);
+                const updated = await db.updateChatSession(sessionId, {
+                    title: body.title,
+                    recordingId: body.recordingId
+                });
+                return sendJson(res, 200, updated);
+            } catch (err) {
+                return sendJson(res, 400, { error: err.message });
+            }
+        }
+        if (method === 'DELETE') {
+            await db.deleteChatSession(sessionId);
+            return sendJson(res, 200, { ok: true });
+        }
+    }
+
     // ---- Grounded Call-Audio Chat Q&A ----
     if (pathname === '/api/chat/ask' && method === 'POST') {
         try {
@@ -400,7 +468,37 @@ async function handleApiRequest(req, res, urlObj, client) {
                 return sendJson(res, 403, { error: 'Forbidden: you do not manage this server' });
             }
             const recordingId = body.recordingId ? String(body.recordingId) : null;
-            const history = Array.isArray(body.history) ? body.history.slice(-6) : [];
+            let sessionId = body.sessionId ? String(body.sessionId) : null;
+            let sessionTitle = null;
+
+            // Load or auto-create persistent chat session
+            let history = Array.isArray(body.history) ? body.history.slice(-6) : [];
+            if (sessionId) {
+                const existing = await db.getChatSession(sessionId);
+                if (existing) {
+                    sessionTitle = existing.title;
+                    if (existing.messages.length === 0 && (!existing.title || existing.title === 'New chat')) {
+                        const autoTitle = question.length > 52 ? `${question.slice(0, 49)}…` : question;
+                        await db.updateChatSession(sessionId, { title: autoTitle, recordingId });
+                        sessionTitle = autoTitle;
+                    }
+                    if (history.length === 0) {
+                        history = existing.messages.slice(-6).map(m => ({ role: m.role, content: m.content }));
+                    }
+                } else {
+                    sessionId = null;
+                }
+            }
+            if (!sessionId) {
+                const autoTitle = question.length > 52 ? `${question.slice(0, 49)}…` : question;
+                const created = await db.createChatSession({
+                    guildId: requestedGuildId,
+                    recordingId,
+                    title: autoTitle
+                });
+                sessionId = created?.id || null;
+                sessionTitle = created?.title || autoTitle;
+            }
 
             const result = await answerFromRecordings({
                 guildIds: allowedGuildIds,
@@ -410,7 +508,19 @@ async function handleApiRequest(req, res, urlObj, client) {
                 history
             });
 
-            const logGuild = requestedGuildId || result.citations?.[0]?.guildId || (Array.isArray(allowedGuildIds) ? allowedGuildIds[0] : null);
+            if (sessionId) {
+                await db.appendChatMessage(sessionId, { role: 'user', content: question });
+                await db.appendChatMessage(sessionId, {
+                    role: 'assistant',
+                    content: result.answer,
+                    refusal: Boolean(result.groundedOnlyRefusal || !result.answered),
+                    citations: result.citations || [],
+                    recordingsSearched: result.recordingsSearched || 0,
+                    provider: result.provider || ''
+                });
+            }
+
+            const logGuild = requestedGuildId || (Array.isArray(allowedGuildIds) ? allowedGuildIds[0] : null);
             if (logGuild) {
                 await Promise.resolve(db.logVoiceEvent(logGuild, 'ask_query', {
                     userId: session.discordUserId || session.userId || null,
@@ -418,14 +528,125 @@ async function handleApiRequest(req, res, urlObj, client) {
                         source: 'web_panel',
                         question: question.slice(0, 140),
                         recordingId,
+                        sessionId,
                         answered: result.answered
                     }
                 })).catch(() => {});
             }
 
-            return sendJson(res, 200, result);
+            return sendJson(res, 200, { ...result, sessionId, sessionTitle });
         } catch (err) {
             return sendJson(res, 400, { error: err.message || 'Failed to answer question' });
+        }
+    }
+
+    // ---- Multi-Bot Orchestration Fleet API (/api/fleet/*) ----
+    if (pathname === '/api/fleet' && method === 'GET') {
+        const requestedGuildId = urlObj.searchParams.get('guildId') || null;
+        if (requestedGuildId && !auth.canAccessGuild(allowedGuildIds, requestedGuildId)) {
+            return sendJson(res, 403, { error: 'Forbidden: you do not manage this server' });
+        }
+        if (!client?.orchestrator) {
+            return sendJson(res, 200, {
+                simulationMode: false,
+                bots: [],
+                activeSessions: [],
+                summary: { totalBots: 0, onlineBots: 0, busyBots: 0, idleBots: 0, activeRecordings: 0 }
+            });
+        }
+        return sendJson(res, 200, client.orchestrator.getFleetSnapshot(allowedGuildIds, requestedGuildId));
+    }
+
+    if (pathname === '/api/fleet/workers' && method === 'POST') {
+        if (!client?.orchestrator) {
+            return sendJson(res, 503, { error: 'Multi-bot orchestrator is not initialized' });
+        }
+        try {
+            const body = await readJsonBody(req);
+            const worker = await client.orchestrator.registerWorker({
+                label: body.label,
+                token: body.token,
+                autoStart: body.autoStart !== false,
+                startNow: body.startNow !== false
+            });
+            return sendJson(res, 201, worker);
+        } catch (err) {
+            return sendJson(res, 400, { error: err.message });
+        }
+    }
+
+    const fleetWorkerMatch = pathname.match(/^\/api\/fleet\/workers\/([^/]+)(?:\/(start|stop))?$/);
+    if (fleetWorkerMatch) {
+        if (!client?.orchestrator) {
+            return sendJson(res, 503, { error: 'Multi-bot orchestrator is not initialized' });
+        }
+        const workerId = decodeURIComponent(fleetWorkerMatch[1]);
+        const action = fleetWorkerMatch[2] || null;
+        try {
+            if (method === 'POST' && action === 'start') {
+                return sendJson(res, 200, await client.orchestrator.startWorker(workerId));
+            }
+            if (method === 'POST' && action === 'stop') {
+                return sendJson(res, 200, await client.orchestrator.stopWorker(workerId));
+            }
+            if (method === 'DELETE' && !action) {
+                const ok = await client.orchestrator.removeWorker(workerId);
+                return sendJson(res, ok ? 200 : 404, ok ? { ok: true } : { error: 'Worker bot not found' });
+            }
+        } catch (err) {
+            return sendJson(res, 400, { error: err.message });
+        }
+    }
+
+    if (pathname === '/api/fleet/record/start' && method === 'POST') {
+        if (!client?.orchestrator) {
+            return sendJson(res, 503, { error: 'Multi-bot orchestrator is not initialized' });
+        }
+        try {
+            const body = await readJsonBody(req);
+            const guildId = String(body.guildId || '');
+            const channelId = String(body.channelId || '');
+            if (!auth.canAccessGuild(allowedGuildIds, guildId)) {
+                return sendJson(res, 403, { error: 'Forbidden: you do not manage this server' });
+            }
+            const active = await client.orchestrator.startChannelRecording({
+                guildId,
+                channelId,
+                workerId: body.workerId || 'auto',
+                logChannelId: body.logChannelId || null
+            });
+            await Promise.resolve(db.logVoiceEvent(guildId, 'recording_started', {
+                userId: session.discordUserId || session.userId || null,
+                channelId,
+                meta: { workerId: active.workerId, workerLabel: active.workerLabel, channelName: active.channelName }
+            })).catch(() => {});
+            return sendJson(res, 200, active);
+        } catch (err) {
+            return sendJson(res, 400, { error: err.message });
+        }
+    }
+
+    if (pathname === '/api/fleet/record/control' && method === 'POST') {
+        if (!client?.orchestrator) {
+            return sendJson(res, 503, { error: 'Multi-bot orchestrator is not initialized' });
+        }
+        try {
+            const body = await readJsonBody(req);
+            const guildId = String(body.guildId || '');
+            if (!auth.canAccessGuild(allowedGuildIds, guildId)) {
+                return sendJson(res, 403, { error: 'Forbidden: you do not manage this server' });
+            }
+            const resData = await client.orchestrator.controlSession({
+                workerId: body.workerId || 'primary',
+                guildId,
+                action: body.action,
+                label: body.label || '',
+                userId: session.discordUserId || null,
+                displayName: session.user?.name || 'Web Panel'
+            });
+            return sendJson(res, 200, resData);
+        } catch (err) {
+            return sendJson(res, 400, { error: err.message });
         }
     }
 

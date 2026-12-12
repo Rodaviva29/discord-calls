@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Discord Calls — Control Panel</title>
-  <link rel="icon" type="image/png" sizes="256x256" href="/favicon.png" />
-  <link rel="apple-touch-icon" href="/favicon.png" />
+  <link rel="icon" type="image/png" sizes="256x256" href="/favicon.png?v=2" />
+  <link rel="apple-touch-icon" href="/favicon.png?v=2" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Cal+Sans&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
@@ -47,21 +47,15 @@
               <span class="brand-sub">Control Panel</span>
             </div>
           </div>
-          <span id="botStatusDot" class="status-dot" title="Bot connection status"></span>
+          <button id="cmdkTrigger" class="brand-search-btn" type="button" title="Search or jump (Ctrl+K)" aria-label="Open Command Palette">
+            <span class="nav-bonus-icon" data-bonus-icon="search" data-bonus-size="16"></span>
+          </button>
         </div>
 
         <div class="sidebar-workspace">
           <label class="nav-group-label" for="guildSelect">Workspace</label>
           <select id="guildSelect" class="select"></select>
         </div>
-
-        <button id="cmdkTrigger" class="cmdk-trigger" type="button" title="Open Command Palette (Ctrl+K)">
-          <span class="cmdk-trigger-left">
-            <span class="nav-bonus-icon" data-bonus-icon="search" data-bonus-size="14"></span>
-            <span>Search or jump…</span>
-          </span>
-          <kbd id="cmdkShortcutHint" class="cmdk-kbd">Ctrl K</kbd>
-        </button>
 
         <nav class="nav" id="primaryNav" aria-label="Primary">
           <div class="nav-slider" id="navSlider" aria-hidden="true"></div>

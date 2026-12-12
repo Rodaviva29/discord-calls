@@ -221,5 +221,13 @@
     "questionField": "Question",
     "sourcesField": "Sources from recorded audio",
     "footer": "Strictly grounded in {count} recorded call(s) · {provider}"
+  },
+  "transcribeAudio": {
+    "title": "Audio Transcript",
+    "noAudio": "This message does not contain a Discord voice message or audio file attachment.",
+    "tooLarge": "Audio file exceeds the {maxMb} MB transcription limit.",
+    "authorField": "Sent by",
+    "fileField": "Audio",
+    "failed": "Could not transcribe audio: `{error}`"
   }
 }

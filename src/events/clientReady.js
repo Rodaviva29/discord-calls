@@ -29,6 +29,11 @@ module.exports = {
         // Initialize PostgreSQL schema & migrate any legacy JSON guild files
         await db.initDatabase();
 
+        // Boot any persisted multi-bot worker recorders
+        if (client.orchestrator) {
+            await client.orchestrator.bootFromDb();
+        }
+
         // Sync connected guild metadata into PostgreSQL
         for (const [, guild] of client.guilds.cache) {
             await db.ensureGuildRow(guild.id, {

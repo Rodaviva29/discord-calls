@@ -19,6 +19,8 @@
     logCategory: '',
     logSearch: '',
     chatMessages: [],
+    chatSessions: [],
+    chatSessionId: null,
     chatRecordingId: '',
     chatPendingQuestion: '',
     hasMountedRoute: false
@@ -195,7 +197,7 @@
     state.guilds = guildsData.guilds || [];
 
     const online = statusData.botTag !== 'Offline';
-    $('botStatusDot').classList.toggle('online', online);
+    $('botStatusDot')?.classList.toggle('online', online);
     $('botStatusPulse')?.classList.toggle('online', online);
     $('botMeta').textContent = statusData.botTag || 'Offline';
     if ($('botPing')) {
@@ -831,18 +833,18 @@
     $('viewRoot').innerHTML = `
       <div class="page-head">
         <div>
-          <h1 class="head-with-icon">${UI.icon('globe', { size: 22 })}<span>Call knowledge graph</span></h1>
+          <h1 class="head-with-icon">${UI.icon('globe', { size: 26 })}<span>Call knowledge graph</span></h1>
           <div class="page-sub">Explore relationships between calls, speakers, recurring topics, decisions, and bookmarks</div>
         </div>
         <button class="btn btn-secondary btn-sm" id="refreshKgBtn">${UI.icon('reset', { size: 16 })}<span>Refresh</span></button>
       </div>
 
-      <section class="kpi-row" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr))">
-        <div class="kpi"><span class="kpi-label">Calls</span><span class="kpi-value mono">${st.calls}</span></div>
-        <div class="kpi"><span class="kpi-label">Speakers</span><span class="kpi-value mono">${st.speakers}</span></div>
-        <div class="kpi"><span class="kpi-label">Topics</span><span class="kpi-value mono">${st.topics}</span></div>
-        <div class="kpi"><span class="kpi-label">Decisions</span><span class="kpi-value mono">${st.decisions}</span></div>
-        <div class="kpi"><span class="kpi-label">Bookmarks</span><span class="kpi-value mono">${st.bookmarks}</span></div>
+      <section class="kpi-row kpi-row-5">
+        <div class="kpi"><span class="kpi-label head-with-icon"><span style="color:var(--node-call);display:inline-flex">${UI.icon('headphones', { size: 20 })}</span><span>Calls</span></span><span class="kpi-value mono">${st.calls}</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon"><span style="color:var(--node-speaker);display:inline-flex">${UI.icon('users', { size: 20 })}</span><span>Speakers</span></span><span class="kpi-value mono">${st.speakers}</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon"><span style="color:var(--node-topic);display:inline-flex">${UI.icon('folder', { size: 20 })}</span><span>Topics</span></span><span class="kpi-value mono">${st.topics}</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon"><span style="color:var(--node-decision);display:inline-flex">${UI.icon('handshake', { size: 20 })}</span><span>Decisions</span></span><span class="kpi-value mono">${st.decisions}</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon"><span style="color:var(--node-bookmark);display:inline-flex">${UI.icon('bookmark', { size: 20 })}</span><span>Bookmarks</span></span><span class="kpi-value mono">${st.bookmarks}</span></div>
       </section>
 
       <section class="section section-graph">
@@ -2096,7 +2098,7 @@
     renderEditor();
   }
 
-  // ---- View: Live Voice & Live Bookmarks ----
+  // ---- View: Live Voice, Live Bookmarks & Multi-Bot Orchestration ----
   async function renderLive() {
     stopLivePolling();
     const gid = state.selectedGuildId || state.guilds[0]?.id;
@@ -2104,18 +2106,70 @@
       $('viewRoot').innerHTML = `<div class="empty-state">${UI.icon('headset', { size: 30 })}<span>No servers connected</span></div>`;
       return;
     }
-    const [live, channels] = await Promise.all([
+    const [live, channels, fleet] = await Promise.all([
       api(`/api/guilds/${encodeURIComponent(gid)}/live`),
-      api(`/api/guilds/${encodeURIComponent(gid)}/channels`)
+      api(`/api/guilds/${encodeURIComponent(gid)}/channels`),
+      api(`/api/fleet?guildId=${encodeURIComponent(gid)}`).catch(() => ({ bots: [], activeSessions: [], summary: { totalBots: 1, onlineBots: 1, busyBots: 0, idleBots: 1, activeRecordings: 0 } }))
     ]);
 
     const rec = live.recording;
     const liveMarkers = rec.active ? (rec.markers || []) : [];
+    const fleetBots = fleet.bots || [];
+    const fleetSessions = fleet.activeSessions || [];
+    const fs = fleet.summary || { totalBots: fleetBots.length, onlineBots: 0, busyBots: 0, idleBots: 0, activeRecordings: 0 };
+
+    const activeSessionsHtml = fleetSessions.length > 0
+      ? fleetSessions.map(s => `
+          <div class="live-banner">
+            <div>
+              <div class="item-title head-with-icon">${UI.icon('radio', { size: 18 })}<span>${s.paused ? 'Paused' : 'Recording'} · #${esc(s.channelName)}</span><span class="tag tag-strong">${esc(s.workerLabel)}</span></div>
+              <div class="page-sub mono">${esc(s.botTag)} · ${esc(s.durationStr)} · ${s.participants} participant(s) · ${s.markers} bookmark(s)</div>
+            </div>
+            <div class="row-gap">
+              <button class="btn btn-secondary btn-sm" data-fleet-ctrl="1" data-worker="${esc(s.workerId)}" data-guild="${esc(s.guildId)}" data-act="${s.paused ? 'resume' : 'pause'}">${UI.icon(s.paused ? 'play' : 'pause', { size: 16 })}<span>${s.paused ? 'Resume' : 'Pause'}</span></button>
+              <button class="btn btn-secondary btn-sm" data-fleet-ctrl="1" data-worker="${esc(s.workerId)}" data-guild="${esc(s.guildId)}" data-act="mark">${UI.icon('pin', { size: 16 })}<span>Mark</span></button>
+              <button class="btn btn-primary btn-sm" data-fleet-ctrl="1" data-worker="${esc(s.workerId)}" data-guild="${esc(s.guildId)}" data-act="stop">${UI.icon('stop', { size: 16 })}<span>Stop</span></button>
+            </div>
+          </div>
+        `).join('')
+      : '';
+
+    const fleetCardsHtml = fleetBots.map(b => {
+      const activeInGuild = (b.activeSessions || []).find(s => s.guildId === gid);
+      const stClass = activeInGuild ? 'state-recording' : b.status === 'online' ? 'state-online' : b.status === 'error' ? 'state-error' : '';
+      const badgeClass = activeInGuild ? 'recording' : b.status === 'online' ? 'online' : b.status === 'error' ? 'error' : '';
+      const badgeLabel = activeInGuild ? `Recording #${activeInGuild.channelName}` : b.status === 'online' ? 'Idle · Ready' : b.status;
+      return `
+        <div class="fleet-bot-card ${stClass}">
+          <div class="row-between">
+            <div class="row-gap">
+              ${UI.icon('bot', { size: 20 })}
+              <div>
+                <div class="item-title">${esc(b.label)} ${b.isPrimary ? '<span class="tag">Primary</span>' : ''}</div>
+                <div class="muted mono" style="font-size:11.5px">${esc(b.botTag || 'Not connected')}</div>
+              </div>
+            </div>
+            <span class="fleet-badge ${badgeClass}">${esc(badgeLabel)}</span>
+          </div>
+          ${b.error ? `<div class="muted" style="font-size:12px;color:var(--status-warn)">${esc(b.error)}</div>` : ''}
+          ${activeInGuild ? `<div class="mono muted" style="font-size:11.5px">Live ${esc(activeInGuild.durationStr)} · ${activeInGuild.participants} speaker(s) · ${activeInGuild.markers} bookmark(s)</div>` : ''}
+          ${!b.isPrimary ? `
+            <div class="row-gap" style="margin-top:2px">
+              ${b.status === 'online'
+                ? `<button type="button" class="btn btn-secondary btn-sm" data-worker-power="${esc(b.id)}" data-power="stop">${UI.icon('stop', { size: 15 })}<span>Disconnect</span></button>`
+                : `<button type="button" class="btn btn-primary btn-sm" data-worker-power="${esc(b.id)}" data-power="start">${UI.icon('play', { size: 15 })}<span>Connect</span></button>`}
+              <button type="button" class="btn btn-secondary btn-sm" data-worker-del="${esc(b.id)}">${UI.icon('trash', { size: 15 })}<span>Remove</span></button>
+            </div>` : ''}
+        </div>
+      `;
+    }).join('');
+
+    const idleBotsForAssign = fleetBots.filter(b => b.status === 'online' && !(b.activeSessions || []).some(s => s.guildId === gid));
 
     const liveBookmarksHtml = rec.active
       ? `<section class="section">
           <div class="section-head">
-            <h2 class="head-with-icon">${UI.icon('bookmark', { size: 16 })}<span>Live bookmarks (${liveMarkers.length})</span></h2>
+            <h2 class="head-with-icon">${UI.icon('bookmark', { size: 20 })}<span>Live bookmarks (${liveMarkers.length})</span></h2>
             <span class="tag mono">Syncs automatically · Saved to PostgreSQL when call ends</span>
           </div>
           <form id="liveMarkForm" class="stack" style="gap:10px;margin-bottom:14px">
@@ -2225,19 +2279,169 @@
     $('viewRoot').innerHTML = `
       <div class="page-head">
         <div>
-          <h1 class="head-with-icon">${UI.icon('headset', { size: 22 })}<span>Live voice</span></h1>
-          <div class="page-sub">Real-time control over active offices, skeletons, recordings, and live bookmarks</div>
+          <h1 class="head-with-icon">${UI.icon('headset', { size: 26 })}<span>Live voice &amp; multi-bot fleet</span></h1>
+          <div class="page-sub">Record multiple voice channels simultaneously in the same server by orchestrating worker bots from one panel</div>
         </div>
         <button class="btn btn-secondary btn-sm" id="refreshLiveBtn">${UI.icon('reset', { size: 16 })}<span>Refresh</span></button>
       </div>
-      ${recBlock}
-      <section class="section"><div class="section-head"><h2 class="head-with-icon">${UI.icon('briefcase', { size: 16 })}<span>Active personal offices (${live.offices.length})</span></h2></div><div class="grid-2">${officesHtml}</div></section>
-      <section class="section"><div class="section-head"><h2 class="head-with-icon">${UI.icon('cube', { size: 16 })}<span>Generated skeleton channels (${live.skeletons.length})</span></h2></div><div class="stack">${skelsHtml}</div></section>
+
+      <section class="kpi-row">
+        <div class="kpi"><span class="kpi-label head-with-icon">${UI.icon('bot', { size: 20 })}<span>Fleet bots online</span></span><span class="kpi-value mono">${fs.onlineBots} / ${fs.totalBots}</span><span class="kpi-sub">${fs.idleBots} idle &amp; ready</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon">${UI.icon('radio', { size: 20 })}<span>Simultaneous calls</span></span><span class="kpi-value mono">${fs.activeRecordings}</span><span class="kpi-sub">Active across this server</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon">${UI.icon('briefcase', { size: 20 })}<span>Active offices</span></span><span class="kpi-value mono">${live.offices.length}</span><span class="kpi-sub">Personal voice rooms</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon">${UI.icon('cube', { size: 20 })}<span>Skeleton rooms</span></span><span class="kpi-value mono">${live.skeletons.length}</span><span class="kpi-sub">Auto-scaled voice channels</span></div>
+      </section>
+
+      ${activeSessionsHtml || (rec.active ? recBlock : '')}
+      ${rec.active ? liveBookmarksHtml : ''}
+
+      <section class="section">
+        <div class="section-head">
+          <h2 class="head-with-icon">${UI.icon('radio', { size: 20 })}<span>Dispatch recording to any voice channel</span></h2>
+          <span class="tag mono">${idleBotsForAssign.length} bot(s) available for simultaneous rooms</span>
+        </div>
+        <form id="fleetDispatchForm" class="form-grid">
+          <div class="form-group">
+            <label class="field-label">Voice channel</label>
+            <select id="fleetChannelSelect" class="select" required>
+              ${channels.voice.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="field-label">Assigned bot</label>
+            <select id="fleetWorkerSelect" class="select">
+              <option value="auto">Auto-assign idle bot (${idleBotsForAssign.length} available)</option>
+              ${fleetBots.map(b => `<option value="${esc(b.id)}">${esc(b.label)} (${esc(b.botTag || b.status)})</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="field-label">Archive channel (optional)</label>
+            <select id="fleetLogSelect" class="select">
+              <option value="">Use configured default</option>
+              ${channels.text.map(c => `<option value="${esc(c.id)}">#${esc(c.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-group" style="justify-content:flex-end">
+            <button type="submit" class="btn btn-primary">${UI.icon('play', { size: 16 })}<span>Start recording</span></button>
+          </div>
+        </form>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2 class="head-with-icon">${UI.icon('bot', { size: 20 })}<span>Multi-bot orchestration fleet (${fleetBots.length})</span></h2>
+          <span class="tag mono">1 voice channel per bot · Spawn workers to record rooms in parallel</span>
+        </div>
+        <form id="spawnWorkerForm" class="form-grid" style="margin-bottom:16px">
+          <div class="form-group">
+            <label class="field-label">Worker bot label</label>
+            <input id="workerLabelInput" class="input" placeholder="e.g. Recorder Worker #${fleetBots.length}" />
+          </div>
+          <div class="form-group">
+            <label class="field-label">Discord bot token ${fleet.simulationMode ? '(optional in local preview)' : '(encrypted AES-256-GCM)'}</label>
+            <input id="workerTokenInput" type="password" class="input mono" placeholder="${fleet.simulationMode ? 'Leave blank to spawn simulated worker' : 'Paste secondary Discord bot token…'}" ${fleet.simulationMode ? '' : 'required'} />
+          </div>
+          <div class="form-group" style="justify-content:flex-end">
+            <button type="submit" class="btn btn-primary">${UI.icon('plus', { size: 16 })}<span>Spawn worker bot</span></button>
+          </div>
+        </form>
+        <div class="fleet-grid">${fleetCardsHtml}</div>
+      </section>
+
+      <section class="section"><div class="section-head"><h2 class="head-with-icon">${UI.icon('briefcase', { size: 20 })}<span>Active personal offices (${live.offices.length})</span></h2></div><div class="grid-2">${officesHtml}</div></section>
+      <section class="section"><div class="section-head"><h2 class="head-with-icon">${UI.icon('cube', { size: 20 })}<span>Generated skeleton channels (${live.skeletons.length})</span></h2></div><div class="stack">${skelsHtml}</div></section>
     `;
 
     UI.enhanceSelects($('viewRoot'));
     $('refreshLiveBtn').onclick = () => renderLive();
     bindLiveRecButtons();
+
+    $('spawnWorkerForm').onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        const label = $('workerLabelInput').value.trim() || `Recorder Worker #${fleetBots.length}`;
+        const token = $('workerTokenInput').value.trim();
+        await api('/api/fleet/workers', {
+          method: 'POST',
+          body: { label, token, autoStart: true, startNow: true }
+        });
+        showToast(`Worker "${label}" spawned and online`, { type: 'success' });
+        await loadBootstrap();
+        renderLive();
+      } catch (err) {
+        showToast(err.message, { type: 'error' });
+      }
+    };
+
+    $('fleetDispatchForm').onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        const res = await api('/api/fleet/record/start', {
+          method: 'POST',
+          body: {
+            guildId: gid,
+            channelId: $('fleetChannelSelect').value,
+            workerId: $('fleetWorkerSelect').value,
+            logChannelId: $('fleetLogSelect').value || null
+          }
+        });
+        showToast(`Recording #${res.channelName} with ${res.workerLabel}`, { type: 'success' });
+        await loadBootstrap();
+        renderLive();
+      } catch (err) {
+        showToast(err.message, { type: 'error' });
+      }
+    };
+
+    document.querySelectorAll('[data-fleet-ctrl]').forEach(btn => {
+      btn.onclick = async () => {
+        const act = btn.dataset.act;
+        let label = '';
+        if (act === 'mark') {
+          label = prompt('Bookmark label for this moment:') || '';
+          if (!label.trim()) return;
+        }
+        try {
+          await api('/api/fleet/record/control', {
+            method: 'POST',
+            body: { workerId: btn.dataset.worker, guildId: btn.dataset.guild, action: act, label }
+          });
+          showToast(act === 'stop' ? 'Recording stopped' : act === 'mark' ? 'Live bookmark added' : `Recording ${act}d`, { type: 'success' });
+          await loadBootstrap();
+          renderLive();
+        } catch (err) {
+          showToast(err.message, { type: 'error' });
+        }
+      };
+    });
+
+    document.querySelectorAll('[data-worker-power]').forEach(btn => {
+      btn.onclick = async () => {
+        const act = btn.dataset.power;
+        try {
+          await api(`/api/fleet/workers/${encodeURIComponent(btn.dataset.workerPower)}/${act}`, { method: 'POST' });
+          showToast(act === 'start' ? 'Worker bot connected' : 'Worker bot disconnected', { type: act === 'start' ? 'success' : 'info' });
+          await loadBootstrap();
+          renderLive();
+        } catch (err) {
+          showToast(err.message, { type: 'error' });
+        }
+      };
+    });
+
+    document.querySelectorAll('[data-worker-del]').forEach(btn => {
+      btn.onclick = async () => {
+        if (!confirm('Remove this worker bot from the fleet?')) return;
+        try {
+          await api(`/api/fleet/workers/${encodeURIComponent(btn.dataset.workerDel)}`, { method: 'DELETE' });
+          showToast('Worker bot removed', { type: 'warning' });
+          await loadBootstrap();
+          renderLive();
+        } catch (err) {
+          showToast(err.message, { type: 'error' });
+        }
+      };
+    });
 
     if ($('liveMarkForm')) {
       $('liveMarkForm').onsubmit = async (e) => {
@@ -2831,8 +3035,29 @@
 
   async function renderChat() {
     const gid = state.selectedGuildId;
-    const recData = await api(`/api/recordings?${gid ? `guildId=${encodeURIComponent(gid)}&` : ''}limit=50`);
+    const qs = gid ? `guildId=${encodeURIComponent(gid)}&` : '';
+    const [recData, sessData] = await Promise.all([
+      api(`/api/recordings?${qs}limit=50`),
+      api(`/api/chat/sessions?${qs}`).catch(() => ({ items: [] }))
+    ]);
     const recordings = recData.items || [];
+    state.chatSessions = sessData.items || [];
+
+    // Load active session if selected (or keep empty new chat when pending question / none selected)
+    if (state.chatSessionId && !state.chatSessions.some(s => s.id === state.chatSessionId)) {
+      state.chatSessionId = null;
+      state.chatMessages = [];
+    }
+    if (!state.chatSessionId && !state.chatPendingQuestion && state.chatSessions.length > 0 && state.chatMessages.length === 0) {
+      state.chatSessionId = state.chatSessions[0].id;
+    }
+    if (state.chatSessionId) {
+      const fullSess = await api(`/api/chat/sessions/${encodeURIComponent(state.chatSessionId)}`).catch(() => null);
+      if (fullSess) {
+        state.chatMessages = fullSess.messages || [];
+        state.chatRecordingId = fullSess.recording_id || '';
+      }
+    }
 
     if (state.chatRecordingId && !recordings.some(r => r.id === state.chatRecordingId)) {
       state.chatRecordingId = '';
@@ -2853,49 +3078,125 @@
       <div class="page-head">
         <div>
           <h1 class="head-with-icon">${UI.icon('message', { size: 26 })}<span>Ask calls</span></h1>
-          <div class="page-sub">Chat strictly grounded in recorded call audio transcripts, bookmarks, and decisions — refuses anything outside the recordings</div>
+          <div class="page-sub">Multi-session chat strictly grounded in recorded call audio transcripts, bookmarks, and decisions — refuses anything outside the recordings</div>
         </div>
         <div class="row-gap">
           <span class="chat-guard-pill">
-            ${UI.icon('lock', { size: 14 })}
+            ${UI.icon('lock', { size: 15 })}
             <span>Recorded audio only</span>
           </span>
         </div>
       </div>
 
-      <section class="chat-shell">
-        <div class="chat-topbar">
-          <div class="row-gap" style="flex:1;min-width:220px">
-            <span class="muted" style="font-size:12px">Scope:</span>
-            <div style="width:min(340px, 100%)">
-              <select id="chatScopeSelect" class="select">
-                <option value="" ${state.chatRecordingId === '' ? 'selected' : ''}>All recorded calls (${recordings.length})</option>
-                ${recordings.map(r => `<option value="${esc(r.id)}" ${state.chatRecordingId === r.id ? 'selected' : ''}>${esc(r.title)} (${esc(r.duration_str)})</option>`).join('')}
-              </select>
+      <div class="chat-workspace">
+        <aside class="chat-sessions-panel">
+          <div class="chat-sessions-head">
+            <span class="item-title" style="font-size:13px">Sessions</span>
+            <button type="button" class="btn btn-primary btn-sm" id="newChatSessionBtn">
+              ${UI.icon('plus', { size: 15 })}
+              <span>New chat</span>
+            </button>
+          </div>
+          <div id="chatSessionsList" class="chat-sessions-list"></div>
+        </aside>
+
+        <section class="chat-shell">
+          <div class="chat-topbar">
+            <div class="row-gap" style="flex:1;min-width:220px">
+              <span class="muted" style="font-size:12px">Scope:</span>
+              <div style="width:min(340px, 100%)">
+                <select id="chatScopeSelect" class="select">
+                  <option value="" ${state.chatRecordingId === '' ? 'selected' : ''}>All recorded calls (${recordings.length})</option>
+                  ${recordings.map(r => `<option value="${esc(r.id)}" ${state.chatRecordingId === r.id ? 'selected' : ''}>${esc(r.title)} (${esc(r.duration_str)})</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <div class="row-gap">
+              <span class="tag mono">/ask in Discord</span>
             </div>
           </div>
-          <div class="row-gap">
-            <span class="tag mono">/ask in Discord</span>
-            <button type="button" class="btn btn-secondary btn-sm" id="clearChatBtn">${UI.icon('trash', { size: 15 })}<span>Clear chat</span></button>
-          </div>
-        </div>
 
-        <div id="chatMessages" class="chat-messages"></div>
+          <div id="chatMessages" class="chat-messages"></div>
 
-        <form id="chatForm" class="chat-composer">
-          <textarea id="chatInput" class="chat-input" rows="1" placeholder="${recordings.length > 0 ? 'Ask something discussed, decided, or bookmarked in the recorded calls…' : 'No recorded calls indexed yet…'}" ${recordings.length === 0 ? 'disabled' : ''}></textarea>
-          <button type="submit" id="chatSendBtn" class="btn btn-primary" ${recordings.length === 0 ? 'disabled' : ''}>
-            ${UI.icon('send', { size: 16 })}
-            <span>Ask</span>
-          </button>
-        </form>
-      </section>
+          <form id="chatForm" class="chat-composer">
+            <textarea id="chatInput" class="chat-input" rows="1" placeholder="${recordings.length > 0 ? 'Ask something discussed, decided, or bookmarked in the recorded calls…' : 'No recorded calls indexed yet…'}" ${recordings.length === 0 ? 'disabled' : ''}></textarea>
+            <button type="submit" id="chatSendBtn" class="btn btn-primary" ${recordings.length === 0 ? 'disabled' : ''}>
+              ${UI.icon('send', { size: 16 })}
+              <span>Ask</span>
+            </button>
+          </form>
+        </section>
+      </div>
     `;
 
     UI.enhanceSelects($('viewRoot'));
+    const sessionsListEl = $('chatSessionsList');
     const msgHost = $('chatMessages');
     const inputEl = $('chatInput');
     const sendBtn = $('chatSendBtn');
+
+    function paintSessions() {
+      if (!state.chatSessions.length) {
+        sessionsListEl.innerHTML = `<div class="muted" style="font-size:12px;padding:14px 10px;text-align:center">No chat sessions yet.<br/>Ask a question to start one.</div>`;
+        return;
+      }
+      sessionsListEl.innerHTML = state.chatSessions.map(s => {
+        const active = s.id === state.chatSessionId;
+        return `
+          <div class="chat-session-item ${active ? 'active' : ''}" data-open-session="${esc(s.id)}" role="button" tabindex="0">
+            <div class="chat-session-info">
+              <div class="chat-session-title">${esc(s.title || 'New chat')}</div>
+              <div class="chat-session-meta">${s.message_count || 0} msg(s)</div>
+            </div>
+            <button type="button" class="chat-session-del" data-del-session="${esc(s.id)}" title="Delete session" aria-label="Delete session">
+              ${UI.icon('trash', { size: 14 })}
+            </button>
+          </div>
+        `;
+      }).join('');
+
+      sessionsListEl.querySelectorAll('[data-open-session]').forEach(el => {
+        el.onclick = async (e) => {
+          if (e.target.closest('[data-del-session]')) return;
+          const sid = el.dataset.openSession;
+          if (sid === state.chatSessionId) return;
+          state.chatSessionId = sid;
+          const full = await api(`/api/chat/sessions/${encodeURIComponent(sid)}`).catch(() => null);
+          if (full) {
+            state.chatMessages = full.messages || [];
+            state.chatRecordingId = full.recording_id || '';
+            const scopeEl = $('chatScopeSelect');
+            if (scopeEl) {
+              scopeEl.value = state.chatRecordingId;
+              scopeEl._syncCustomSelect?.();
+            }
+          }
+          paintSessions();
+          paintMessages(false);
+        };
+      });
+
+      sessionsListEl.querySelectorAll('[data-del-session]').forEach(btn => {
+        btn.onclick = async (e) => {
+          e.stopPropagation();
+          const sid = btn.dataset.delSession;
+          await api(`/api/chat/sessions/${encodeURIComponent(sid)}`, { method: 'DELETE' });
+          state.chatSessions = state.chatSessions.filter(s => s.id !== sid);
+          if (state.chatSessionId === sid) {
+            state.chatSessionId = state.chatSessions[0]?.id || null;
+            if (state.chatSessionId) {
+              const nextFull = await api(`/api/chat/sessions/${encodeURIComponent(state.chatSessionId)}`).catch(() => null);
+              state.chatMessages = nextFull?.messages || [];
+            } else {
+              state.chatMessages = [];
+            }
+          }
+          showToast('Chat session deleted', { type: 'warning' });
+          paintSessions();
+          paintMessages(false);
+        };
+      });
+    }
 
     function paintMessages(isLoading = false) {
       if (state.chatMessages.length === 0 && !isLoading) {
@@ -2926,7 +3227,7 @@
           ? `<div class="chat-citations">
               ${m.citations.map(c => `
                 <button type="button" class="chat-cite-chip" data-cite-rec="${esc(c.recordingId)}" data-cite-sec="${c.timestampSec || 0}" title="${esc(c.quote || '')}">
-                  ${UI.icon('clock', { size: 13 })}
+                  ${UI.icon('clock', { size: 14 })}
                   <span>${esc(c.recordingTitle)}</span>
                   <span class="mono">${esc(c.timestampStr)}</span>
                   ${c.speaker ? `<span class="muted">· ${esc(c.speaker)}</span>` : ''}
@@ -2973,10 +3274,14 @@
           body: {
             guildId: state.selectedGuildId || undefined,
             recordingId: state.chatRecordingId || undefined,
+            sessionId: state.chatSessionId || undefined,
             question: q,
             history
           }
         });
+        if (res.sessionId) {
+          state.chatSessionId = res.sessionId;
+        }
         state.chatMessages.push({
           role: 'assistant',
           content: res.answer,
@@ -2985,6 +3290,8 @@
           recordingsSearched: res.recordingsSearched || 0,
           provider: res.provider || ''
         });
+        const refreshed = await api(`/api/chat/sessions?${qs}`).catch(() => null);
+        if (refreshed?.items) state.chatSessions = refreshed.items;
       } catch (err) {
         state.chatMessages.push({
           role: 'assistant',
@@ -2997,20 +3304,35 @@
       } finally {
         sending = false;
         sendBtn.disabled = false;
+        paintSessions();
         paintMessages(false);
         inputEl.focus();
       }
     }
 
-    $('chatScopeSelect').onchange = (e) => {
-      state.chatRecordingId = e.target.value;
-      showToast(state.chatRecordingId ? 'Scoped chat to selected recording' : 'Scoped chat to all recorded calls', { type: 'info' });
+    $('newChatSessionBtn').onclick = async () => {
+      const created = await api('/api/chat/sessions', {
+        method: 'POST',
+        body: { guildId: state.selectedGuildId || null, recordingId: state.chatRecordingId || null, title: 'New chat' }
+      });
+      state.chatSessionId = created.id;
+      state.chatMessages = [];
+      state.chatSessions = [created, ...state.chatSessions.filter(s => s.id !== created.id)];
+      paintSessions();
+      paintMessages(false);
+      inputEl.focus();
+      showToast('Started new chat session', { type: 'info' });
     };
 
-    $('clearChatBtn').onclick = () => {
-      state.chatMessages = [];
-      paintMessages(false);
-      showToast('Chat cleared', { type: 'info' });
+    $('chatScopeSelect').onchange = async (e) => {
+      state.chatRecordingId = e.target.value;
+      if (state.chatSessionId) {
+        await api(`/api/chat/sessions/${encodeURIComponent(state.chatSessionId)}`, {
+          method: 'PATCH',
+          body: { recordingId: state.chatRecordingId || null }
+        }).catch(() => {});
+      }
+      showToast(state.chatRecordingId ? 'Scoped chat to selected recording' : 'Scoped chat to all recorded calls', { type: 'info' });
     };
 
     $('chatForm').onsubmit = (e) => {
@@ -3029,11 +3351,14 @@
       inputEl.style.height = `${Math.min(140, inputEl.scrollHeight)}px`;
     });
 
+    paintSessions();
     paintMessages(false);
 
     if (state.chatPendingQuestion) {
       const pending = state.chatPendingQuestion;
       state.chatPendingQuestion = '';
+      state.chatSessionId = null;
+      state.chatMessages = [];
       submitQuestion(pending);
     }
   }

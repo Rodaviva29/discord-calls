@@ -183,6 +183,44 @@ async function initDatabase() {
 
         CREATE INDEX IF NOT EXISTS idx_voice_events_guild_time
             ON voice_events(guild_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS chat_sessions (
+            id TEXT PRIMARY KEY,
+            guild_id TEXT,
+            recording_id TEXT,
+            title TEXT NOT NULL,
+            created_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT,
+            updated_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_chat_sessions_updated
+            ON chat_sessions(updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS chat_messages (
+            id SERIAL PRIMARY KEY,
+            session_id TEXT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+            role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            refusal BOOLEAN NOT NULL DEFAULT FALSE,
+            citations_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            recordings_searched INTEGER NOT NULL DEFAULT 0,
+            provider TEXT,
+            created_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_chat_messages_session
+            ON chat_messages(session_id, id ASC);
+
+        CREATE TABLE IF NOT EXISTS worker_bots (
+            id TEXT PRIMARY KEY,
+            label TEXT NOT NULL,
+            bot_user_id TEXT,
+            bot_tag TEXT,
+            avatar_url TEXT,
+            token_enc TEXT NOT NULL,
+            auto_start BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
+        );
     `);
 
     schemaInitialized = true;
@@ -1250,6 +1288,183 @@ async function getAnalytics({ guildIds = null, guildId = null, days = 30 } = {})
     };
 }
 
+// ==================== CHAT SESSIONS & MESSAGES ====================
+
+async function listChatSessions({ guildIds = null, guildId = null, limit = 40 } = {}) {
+    const pool = getPool();
+    const where = [];
+    const params = [];
+
+    if (guildId) {
+        params.push(guildId);
+        where.push(`s.guild_id = $${params.length}`);
+    } else if (Array.isArray(guildIds)) {
+        params.push(guildIds);
+        where.push(`(s.guild_id IS NULL OR s.guild_id = ANY($${params.length}::text[]))`);
+    }
+
+    const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
+    params.push(limit);
+
+    const res = await pool.query(
+        `SELECT s.id, s.guild_id, s.recording_id, s.title, s.created_at, s.updated_at,
+                (SELECT COUNT(*)::int FROM chat_messages m WHERE m.session_id = s.id) AS message_count
+         FROM chat_sessions s
+         ${whereSql}
+         ORDER BY s.updated_at DESC
+         LIMIT $${params.length}`,
+        params
+    );
+    return res.rows.map(r => ({
+        ...r,
+        created_at: Number(r.created_at) || 0,
+        updated_at: Number(r.updated_at) || 0,
+        message_count: Number(r.message_count) || 0
+    }));
+}
+
+async function createChatSession({ id, guildId = null, recordingId = null, title = 'New chat' } = {}) {
+    const pool = getPool();
+    const now = Date.now();
+    const sessionId = id || `chat_${now}_${Math.random().toString(36).slice(2, 8)}`;
+    const cleanTitle = String(title || 'New chat').trim().slice(0, 120) || 'New chat';
+    const res = await pool.query(
+        `INSERT INTO chat_sessions (id, guild_id, recording_id, title, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $5)
+         RETURNING id, guild_id, recording_id, title, created_at, updated_at`,
+        [sessionId, guildId || null, recordingId || null, cleanTitle, now]
+    );
+    const row = res.rows[0];
+    return row ? { ...row, created_at: Number(row.created_at), updated_at: Number(row.updated_at), message_count: 0, messages: [] } : null;
+}
+
+async function getChatSession(sessionId) {
+    const pool = getPool();
+    const [sRes, mRes] = await Promise.all([
+        pool.query('SELECT id, guild_id, recording_id, title, created_at, updated_at FROM chat_sessions WHERE id = $1', [sessionId]),
+        pool.query(
+            `SELECT id, session_id, role, content, refusal, citations_json, recordings_searched, provider, created_at
+             FROM chat_messages WHERE session_id = $1 ORDER BY id ASC`,
+            [sessionId]
+        )
+    ]);
+    const session = sRes.rows[0];
+    if (!session) return null;
+    return {
+        ...session,
+        created_at: Number(session.created_at) || 0,
+        updated_at: Number(session.updated_at) || 0,
+        messages: mRes.rows.map(m => ({
+            id: m.id,
+            role: m.role,
+            content: m.content,
+            refusal: Boolean(m.refusal),
+            citations: Array.isArray(m.citations_json) ? m.citations_json : [],
+            recordingsSearched: Number(m.recordings_searched) || 0,
+            provider: m.provider || '',
+            createdAt: Number(m.created_at) || 0
+        }))
+    };
+}
+
+async function updateChatSession(sessionId, { title, recordingId } = {}) {
+    const pool = getPool();
+    const fields = [];
+    const params = [];
+    if (title !== undefined) {
+        params.push(String(title || 'New chat').trim().slice(0, 120) || 'New chat');
+        fields.push(`title = $${params.length}`);
+    }
+    if (recordingId !== undefined) {
+        params.push(recordingId || null);
+        fields.push(`recording_id = $${params.length}`);
+    }
+    params.push(Date.now());
+    fields.push(`updated_at = $${params.length}`);
+    params.push(sessionId);
+    const res = await pool.query(
+        `UPDATE chat_sessions SET ${fields.join(', ')} WHERE id = $${params.length}
+         RETURNING id, guild_id, recording_id, title, created_at, updated_at`,
+        params
+    );
+    return res.rows[0] || null;
+}
+
+async function appendChatMessage(sessionId, {
+    role,
+    content,
+    refusal = false,
+    citations = [],
+    recordingsSearched = 0,
+    provider = ''
+}) {
+    const pool = getPool();
+    const now = Date.now();
+    const res = await pool.query(
+        `INSERT INTO chat_messages (session_id, role, content, refusal, citations_json, recordings_searched, provider, created_at)
+         VALUES ($1, $2, $3, $4, $5::jsonb, $6, $7, $8)
+         RETURNING id, session_id, role, content, refusal, citations_json, recordings_searched, provider, created_at`,
+        [sessionId, role, String(content || ''), Boolean(refusal), JSON.stringify(citations || []), Number(recordingsSearched) || 0, provider || '', now]
+    );
+    await pool.query('UPDATE chat_sessions SET updated_at = $1 WHERE id = $2', [now, sessionId]);
+    return res.rows[0] || null;
+}
+
+async function deleteChatSession(sessionId) {
+    const pool = getPool();
+    const res = await pool.query('DELETE FROM chat_sessions WHERE id = $1', [sessionId]);
+    return res.rowCount > 0;
+}
+
+// ==================== MULTI-BOT WORKER FLEET ====================
+
+async function listWorkerBots() {
+    const pool = getPool();
+    const res = await pool.query(
+        `SELECT id, label, bot_user_id, bot_tag, avatar_url, token_enc, auto_start, created_at
+         FROM worker_bots ORDER BY created_at ASC`
+    );
+    return res.rows.map(r => ({
+        ...r,
+        auto_start: Boolean(r.auto_start),
+        created_at: Number(r.created_at) || 0
+    }));
+}
+
+async function saveWorkerBot({ id, label, tokenEnc, botUserId = null, botTag = null, avatarUrl = null, autoStart = true }) {
+    const pool = getPool();
+    const now = Date.now();
+    const workerId = id || `bot_${now}_${Math.random().toString(36).slice(2, 7)}`;
+    const res = await pool.query(
+        `INSERT INTO worker_bots (id, label, bot_user_id, bot_tag, avatar_url, token_enc, auto_start, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (id) DO UPDATE SET
+            label = EXCLUDED.label,
+            bot_user_id = COALESCE(EXCLUDED.bot_user_id, worker_bots.bot_user_id),
+            bot_tag = COALESCE(EXCLUDED.bot_tag, worker_bots.bot_tag),
+            avatar_url = COALESCE(EXCLUDED.avatar_url, worker_bots.avatar_url),
+            auto_start = EXCLUDED.auto_start
+         RETURNING id, label, bot_user_id, bot_tag, avatar_url, auto_start, created_at`,
+        [workerId, String(label || 'Worker Bot').slice(0, 64), botUserId, botTag, avatarUrl, tokenEnc, Boolean(autoStart), now]
+    );
+    return res.rows[0] || null;
+}
+
+async function updateWorkerBotMeta(id, { botUserId, botTag, avatarUrl } = {}) {
+    const pool = getPool();
+    await pool.query(
+        `UPDATE worker_bots SET bot_user_id = COALESCE($1, bot_user_id), bot_tag = COALESCE($2, bot_tag), avatar_url = COALESCE($3, avatar_url)
+         WHERE id = $4`,
+        [botUserId || null, botTag || null, avatarUrl || null, id]
+    );
+}
+
+async function deleteWorkerBot(id) {
+    const pool = getPool();
+    const res = await pool.query('DELETE FROM worker_bots WHERE id = $1', [id]);
+    return res.rowCount > 0;
+}
+
 module.exports = {
     getPool,
     setPoolForTests,
@@ -1271,5 +1486,15 @@ module.exports = {
     deleteRecording,
     logVoiceEvent,
     listAuditLogs,
-    getAnalytics
+    getAnalytics,
+    listChatSessions,
+    createChatSession,
+    getChatSession,
+    updateChatSession,
+    appendChatMessage,
+    deleteChatSession,
+    listWorkerBots,
+    saveWorkerBot,
+    updateWorkerBotMeta,
+    deleteWorkerBot
 };
