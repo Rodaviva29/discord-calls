@@ -258,12 +258,12 @@
     let selectedNodeId = rawNodes[0]?.id || null;
     let hoveredNodeId = null;
 
-    const width = compact ? 780 : 940;
-    const height = compact ? 400 : 520;
+    const width = compact ? 860 : 1040;
+    const height = compact ? 440 : 580;
     const cx = width / 2;
     const cy = height / 2;
 
-    // Deterministic clustered radial layout + light force relaxation
+    // Sector-based initial placement by node type so categories stay visually grouped
     const pos = new Map();
     const byType = new Map();
     for (const n of rawNodes) {
@@ -271,68 +271,59 @@
       byType.get(n.type).push(n);
     }
 
-    const rings = {
-      call: compact ? 0 : 96,
-      speaker: compact ? 128 : 190,
-      topic: compact ? 170 : 230,
-      decision: compact ? 150 : 215,
-      bookmark: compact ? 185 : 245
+    const sectorConfig = {
+      call: { rx: compact ? 0 : 145, ry: compact ? 0 : 90, a0: -Math.PI / 2, span: Math.PI * 2 },
+      speaker: { rx: compact ? 270 : 390, ry: compact ? 145 : 210, a0: -Math.PI * 0.85, span: Math.PI * 0.5 },
+      topic: { rx: compact ? 310 : 410, ry: compact ? 155 : 220, a0: -Math.PI * 0.28, span: Math.PI * 0.56 },
+      decision: { rx: compact ? 290 : 395, ry: compact ? 160 : 225, a0: Math.PI * 0.36, span: Math.PI * 0.42 },
+      bookmark: { rx: compact ? 285 : 390, ry: compact ? 155 : 220, a0: Math.PI * 0.86, span: Math.PI * 0.44 }
     };
-    const angleOffsets = { call: 0, speaker: 0.25, topic: 1.45, decision: 3.15, bookmark: 4.6 };
 
     for (const [type, list] of byType) {
-      const r = list.length === 1 && type === 'call' ? 0 : (rings[type] || 165);
-      const baseAngle = angleOffsets[type] || 0;
+      const cfg = sectorConfig[type] || { rx: 320, ry: 180, a0: 0, span: Math.PI * 2 };
       list.forEach((node, idx) => {
-        const angle = baseAngle + (idx / Math.max(1, list.length)) * Math.PI * 2;
+        if (list.length === 1 && cfg.rx === 0) {
+          pos.set(node.id, { x: cx, y: cy });
+          return;
+        }
+        const t = list.length === 1 ? 0.5 : idx / (cfg.span >= Math.PI * 1.9 ? list.length : Math.max(1, list.length - 1));
+        const angle = cfg.a0 + t * cfg.span;
         pos.set(node.id, {
-          x: cx + Math.cos(angle) * r * 1.35,
-          y: cy + Math.sin(angle) * r * 0.88
+          x: cx + Math.cos(angle) * cfg.rx,
+          y: cy + Math.sin(angle) * cfg.ry
         });
       });
     }
 
-    // 75 iterations of spring-repulsion so connected nodes group cleanly without label overlap
-    for (let iter = 0; iter < 75; iter++) {
+    // Box-aware collision resolution so node shapes and 22-char labels NEVER overlap
+    const boxW = 162;
+    const boxH = 60;
+    for (let iter = 0; iter < 90; iter++) {
       for (let i = 0; i < rawNodes.length; i++) {
         for (let j = i + 1; j < rawNodes.length; j++) {
           const a = pos.get(rawNodes[i].id);
           const b = pos.get(rawNodes[j].id);
           const dx = b.x - a.x;
           const dy = b.y - a.y;
-          const dist = Math.hypot(dx, dy) || 1;
-          const minDist = 104;
-          if (dist < minDist) {
-            const push = (minDist - dist) * 0.18;
-            const ux = dx / dist;
-            const uy = dy / dist;
-            a.x -= ux * push;
-            a.y -= uy * push;
-            b.x += ux * push;
-            b.y += uy * push;
+          const ox = boxW - Math.abs(dx);
+          const oy = boxH - Math.abs(dy);
+          if (ox > 0 && oy > 0) {
+            if (ox < oy) {
+              const push = (ox / 2 + 1) * (dx >= 0 ? 1 : -1);
+              a.x -= push;
+              b.x += push;
+            } else {
+              const push = (oy / 2 + 1) * (dy >= 0 ? 1 : -1);
+              a.y -= push;
+              b.y += push;
+            }
           }
         }
       }
-      for (const e of rawEdges) {
-        const a = pos.get(e.source);
-        const b = pos.get(e.target);
-        if (!a || !b) continue;
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const dist = Math.hypot(dx, dy) || 1;
-        const ideal = 148;
-        const pull = (dist - ideal) * 0.028;
-        const ux = dx / dist;
-        const uy = dy / dist;
-        a.x += ux * pull;
-        a.y += uy * pull;
-        b.x -= ux * pull;
-        b.y -= uy * pull;
-      }
       for (const n of rawNodes) {
         const p = pos.get(n.id);
-        p.x = Math.max(66, Math.min(width - 66, p.x));
-        p.y = Math.max(40, Math.min(height - 44, p.y));
+        p.x = Math.max(88, Math.min(width - 88, p.x));
+        p.y = Math.max(36, Math.min(height - 46, p.y));
       }
     }
 

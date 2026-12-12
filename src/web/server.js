@@ -29,7 +29,7 @@ function serveStaticFile(res, filePath, rootDir = PUBLIC_DIR) {
     const mime = MIME_TYPES[ext] || 'application/octet-stream';
     res.writeHead(200, {
         'Content-Type': mime,
-        'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300'
+        'Cache-Control': rootDir === JIGGICONS_DIR ? 'public, max-age=3600' : 'no-cache'
     });
     fs.createReadStream(resolved).pipe(res);
 }
