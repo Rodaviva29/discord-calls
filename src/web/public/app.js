@@ -14,8 +14,14 @@
     chartMetric: 'recordings',
     chartDays: 30,
     recSearch: '',
+    recSpeaker: '',
+    recDate: '',
+    recMode: '',
+    recTone: '',
     bmSearch: '',
+    bmRecordingId: '',
     bmPinnedOnly: false,
+    liveTab: 'recordings',
     logCategory: '',
     logSearch: '',
     chatMessages: [],
@@ -23,6 +29,7 @@
     chatSessionId: null,
     chatRecordingId: '',
     chatPendingQuestion: '',
+    authMeta: null,
     hasMountedRoute: false
   };
 
@@ -116,24 +123,37 @@
     }
   }
 
+  function syncProfileGuildLabel() {
+    const el = $('popGuildName');
+    if (!el) return;
+    if (!state.selectedGuildId) {
+      el.textContent = state.guilds.length > 0 ? `All servers (${state.guilds.length})` : 'All servers';
+    } else {
+      const g = state.guilds.find(x => x.id === state.selectedGuildId);
+      el.textContent = g ? g.name : state.selectedGuildId;
+    }
+  }
+
   function showApp(authMeta) {
+    state.authMeta = authMeta;
     $('authScreen').classList.add('hidden');
     $('appShell').classList.remove('hidden');
-    $('logoutBtn').classList.toggle('hidden', !authMeta?.authRequired);
 
-    const badge = $('userBadge');
-    if (authMeta?.user) {
-      const name = authMeta.user.name || 'Discord User';
-      const initial = name.charAt(0).toUpperCase() || 'D';
-      const role = authMeta.isSuperAdmin ? 'Super admin' : 'Server admin';
-      const avatar = authMeta.user.image
-        ? `<img class="user-avatar" src="${esc(authMeta.user.image)}" alt="" />`
-        : `<div class="user-avatar">${esc(initial)}</div>`;
-      badge.innerHTML = `${avatar}<div class="user-info"><span class="user-name">${esc(name)}</span><span class="user-role">${esc(role)}</span></div>`;
-      badge.classList.remove('hidden');
-    } else {
-      badge.classList.add('hidden');
-    }
+    const name = authMeta?.user?.name || 'Local Admin';
+    const initial = name.charAt(0).toUpperCase() || 'A';
+    const roleShort = authMeta?.isSuperAdmin ? 'Admin' : 'Manager';
+    const roleDetail = authMeta?.isSuperAdmin ? 'Admin · owner' : 'Server admin';
+    const avatarHtml = (lg = false) => authMeta?.user?.image
+      ? `<img class="user-avatar ${lg ? 'lg' : ''}" src="${esc(authMeta.user.image)}" alt="" /><span class="profile-online-dot"></span>`
+      : `<div class="user-avatar ${lg ? 'lg' : ''}">${esc(initial)}</div><span class="profile-online-dot"></span>`;
+
+    if ($('triggerAvatarWrap')) $('triggerAvatarWrap').innerHTML = avatarHtml(false);
+    if ($('popAvatarWrap')) $('popAvatarWrap').innerHTML = avatarHtml(true);
+    if ($('triggerUserName')) $('triggerUserName').textContent = name;
+    if ($('triggerUserRole')) $('triggerUserRole').textContent = roleDetail;
+    if ($('popUserName')) $('popUserName').textContent = name;
+    if ($('popUserRole')) $('popUserRole').textContent = roleShort;
+    syncProfileGuildLabel();
   }
 
   // ---- Navigation & Hash Routing ----
@@ -599,13 +619,13 @@
           <h1 class="head-with-icon">${UI.icon('home', { size: 22 })}<span>Overview</span></h1>
           <div class="page-sub">Voice activity, call intelligence, saved bookmarks, and system health</div>
         </div>
-        <div class="row-gap">
+        <div class="page-head-actions">
           <div class="segmented">
             <button class="filter-btn ${state.chartDays === 14 ? 'active' : ''}" data-days="14" type="button">14d</button>
             <button class="filter-btn ${state.chartDays === 30 ? 'active' : ''}" data-days="30" type="button">30d</button>
           </div>
-          <button class="btn btn-secondary btn-sm" id="openGraphBtn">${UI.icon('globe', { size: 15 })}<span>Knowledge graph</span></button>
-          <button class="btn btn-primary btn-sm" id="refreshBtn">${UI.icon('reset', { size: 16 })}<span>Refresh</span></button>
+          <button class="btn btn-secondary" id="openGraphBtn">${UI.icon('globe', { size: 16 })}<span>Knowledge</span></button>
+          <button class="btn btn-primary" id="refreshBtn">${UI.icon('reset', { size: 16 })}<span>Refresh</span></button>
         </div>
       </div>
 
@@ -741,11 +761,28 @@
     bindChartTooltips();
   }
 
-  // ---- View: Recordings Explorer (with Transcript Word Search & Snippets) ----
+  // ---- View: Recordings Explorer (with Transcript Word Search & Multi-Filters) ----
   async function renderRecordings() {
     const gid = state.selectedGuildId;
-    const qs = `?${gid ? `guildId=${encodeURIComponent(gid)}&` : ''}${state.recSearch ? `search=${encodeURIComponent(state.recSearch)}&` : ''}limit=50`;
-    const data = await api(`/api/recordings${qs}`);
+    const qs = new URLSearchParams();
+    if (gid) qs.set('guildId', gid);
+    if (state.recSearch) qs.set('search', state.recSearch);
+    if (state.recSpeaker) qs.set('speaker', state.recSpeaker);
+    if (state.recMode) qs.set('mode', state.recMode);
+    if (state.recTone) qs.set('tone', state.recTone);
+    if (state.recDate) {
+      const days = Number(state.recDate);
+      if (days > 0) qs.set('from', String(Date.now() - days * 86400000));
+    }
+    qs.set('limit', '50');
+
+    const [data, analytics] = await Promise.all([
+      api(`/api/recordings?${qs.toString()}`),
+      api(`/api/analytics?${gid ? `guildId=${encodeURIComponent(gid)}&` : ''}days=90`).catch(() => ({ topSpeakers: [] }))
+    ]);
+
+    const speakerOptions = [...new Set((analytics.topSpeakers || []).map(s => s.display_name).filter(Boolean))];
+    const hasFilters = Boolean(state.recSearch || state.recSpeaker || state.recDate || state.recMode || state.recTone);
 
     const listHtml = data.items.length > 0
       ? data.items.map(r => {
@@ -766,6 +803,7 @@
               <div class="row-between">
                 <span class="item-title head-with-icon">${UI.icon('headphones', { size: 18 })}<span>${UI.highlightText(r.title, state.recSearch)}</span></span>
                 <div class="tag-row">
+                  <span class="tag">${esc(r.mode || 'auto')}</span>
                   <span class="tag mono">${esc(r.duration_str)}</span>
                   <span class="tag mono">${r.sentiment_score}/100</span>
                   <span class="tag tag-strong">${esc(r.overall_tone || 'Neutral')}</span>
@@ -779,26 +817,61 @@
         }).join('')
       : `<div class="empty-state">
           ${UI.icon('search', { size: 30 })}
-          <div>No recordings or transcripts match "${esc(state.recSearch)}"</div>
-          ${state.recSearch ? '<button class="btn btn-secondary btn-sm" id="clearRecSearch">Reset search</button>' : ''}
+          <div>No recordings match the current filters</div>
+          ${hasFilters ? '<button class="btn btn-secondary btn-sm" id="clearRecFiltersEmpty">Reset filters</button>' : ''}
         </div>`;
 
     $('viewRoot').innerHTML = `
       <div class="page-head">
         <div>
-          <h1 class="head-with-icon">${UI.icon('headphones', { size: 22 })}<span>Recordings</span></h1>
-          <div class="page-sub">${data.total} call(s) indexed in PostgreSQL · Full-text transcript word search</div>
+          <h1 class="head-with-icon">${UI.icon('headphones', { size: 26 })}<span>Recordings</span></h1>
+          <div class="page-sub">${data.total} call(s) matched · Filter by speaker, date, mode, tone, or spoken transcript words</div>
         </div>
-        <div class="row-gap" style="min-width:310px">
-          <div class="input-icon-wrap">
-            <span class="input-icon">${UI.icon('search', { size: 15 })}</span>
-            <input id="recSearchInput" type="search" class="input" placeholder="Search words spoken in transcripts, titles, topics" value="${esc(state.recSearch)}" />
-          </div>
+        ${hasFilters ? `<button class="btn btn-secondary btn-sm" id="clearRecFiltersBtn">${UI.icon('x', { size: 15 })}<span>Reset filters</span></button>` : ''}
+      </div>
+
+      <div class="filter-bar">
+        <div class="input-icon-wrap" style="flex:2;min-width:240px">
+          <span class="input-icon">${UI.icon('search', { size: 16 })}</span>
+          <input id="recSearchInput" type="search" class="input" placeholder="Search spoken words, titles, topics…" value="${esc(state.recSearch)}" />
+        </div>
+        <div style="width:168px">
+          <select id="recSpeakerSelect" class="select">
+            <option value="" ${state.recSpeaker === '' ? 'selected' : ''}>All speakers</option>
+            ${speakerOptions.map(sp => `<option value="${esc(sp)}" ${state.recSpeaker === sp ? 'selected' : ''}>${esc(sp)}</option>`).join('')}
+          </select>
+        </div>
+        <div style="width:152px">
+          <select id="recDateSelect" class="select">
+            <option value="" ${state.recDate === '' ? 'selected' : ''}>Any date</option>
+            <option value="1" ${state.recDate === '1' ? 'selected' : ''}>Last 24 hours</option>
+            <option value="7" ${state.recDate === '7' ? 'selected' : ''}>Last 7 days</option>
+            <option value="30" ${state.recDate === '30' ? 'selected' : ''}>Last 30 days</option>
+            <option value="90" ${state.recDate === '90' ? 'selected' : ''}>Last 90 days</option>
+          </select>
+        </div>
+        <div style="width:150px">
+          <select id="recModeSelect" class="select">
+            <option value="" ${state.recMode === '' ? 'selected' : ''}>All modes</option>
+            <option value="on-demand" ${state.recMode === 'on-demand' ? 'selected' : ''}>On-demand</option>
+            <option value="manual" ${state.recMode === 'manual' ? 'selected' : ''}>Manual</option>
+            <option value="auto" ${state.recMode === 'auto' ? 'selected' : ''}>Auto-record</option>
+          </select>
+        </div>
+        <div style="width:150px">
+          <select id="recToneSelect" class="select">
+            <option value="" ${state.recTone === '' ? 'selected' : ''}>All tones</option>
+            ${['Constructive', 'Collaborative', 'Focused', 'Energetic', 'Neutral', 'Concerned'].map(t =>
+              `<option value="${t}" ${state.recTone === t ? 'selected' : ''}>${t}</option>`
+            ).join('')}
+          </select>
         </div>
       </div>
+
       <div class="stack">${listHtml}</div>
     `;
 
+    UI.enhanceSelects($('viewRoot'));
     let debounce = null;
     const searchEl = $('recSearchInput');
     if (state.recSearch) {
@@ -810,9 +883,22 @@
       clearTimeout(debounce);
       debounce = setTimeout(() => renderRecordings(), 220);
     });
-    if ($('clearRecSearch')) {
-      $('clearRecSearch').onclick = () => { state.recSearch = ''; renderRecordings(); };
-    }
+    $('recSpeakerSelect').onchange = (e) => { state.recSpeaker = e.target.value; renderRecordings(); };
+    $('recDateSelect').onchange = (e) => { state.recDate = e.target.value; renderRecordings(); };
+    $('recModeSelect').onchange = (e) => { state.recMode = e.target.value; renderRecordings(); };
+    $('recToneSelect').onchange = (e) => { state.recTone = e.target.value; renderRecordings(); };
+
+    const resetRecFilters = () => {
+      state.recSearch = '';
+      state.recSpeaker = '';
+      state.recDate = '';
+      state.recMode = '';
+      state.recTone = '';
+      renderRecordings();
+    };
+    if ($('clearRecFiltersBtn')) $('clearRecFiltersBtn').onclick = resetRecFilters;
+    if ($('clearRecFiltersEmpty')) $('clearRecFiltersEmpty').onclick = resetRecFilters;
+
     document.querySelectorAll('[data-snippet-rec]').forEach(el => {
       el.onclick = (e) => {
         e.stopPropagation();
@@ -824,7 +910,7 @@
     });
   }
 
-  // ---- View: Cross-Call Knowledge Graph ----
+  // ---- View: Cross-Call Knowledge ----
   async function renderKnowledge() {
     const gid = state.selectedGuildId;
     const graph = await api(`/api/knowledge-graph${gid ? `?guildId=${encodeURIComponent(gid)}` : ''}`);
@@ -833,7 +919,7 @@
     $('viewRoot').innerHTML = `
       <div class="page-head">
         <div>
-          <h1 class="head-with-icon">${UI.icon('globe', { size: 26 })}<span>Call knowledge graph</span></h1>
+          <h1 class="head-with-icon">${UI.icon('globe', { size: 26 })}<span>Knowledge</span></h1>
           <div class="page-sub">Explore relationships between calls, speakers, recurring topics, decisions, and bookmarks</div>
         </div>
         <button class="btn btn-secondary btn-sm" id="refreshKgBtn">${UI.icon('reset', { size: 16 })}<span>Refresh</span></button>
@@ -864,9 +950,15 @@
     const qs = new URLSearchParams();
     if (gid) qs.set('guildId', gid);
     if (state.bmPinnedOnly) qs.set('pinned', 'true');
+    if (state.bmRecordingId) qs.set('recordingId', state.bmRecordingId);
     if (state.bmSearch) qs.set('search', state.bmSearch);
-    const data = await api(`/api/bookmarks?${qs.toString()}`);
+
+    const [data, recsData] = await Promise.all([
+      api(`/api/bookmarks?${qs.toString()}`),
+      api(`/api/recordings?${gid ? `guildId=${encodeURIComponent(gid)}&` : ''}limit=50`).catch(() => ({ items: [] }))
+    ]);
     const items = data.items || [];
+    const recordings = recsData.items || [];
 
     const cardsHtml = items.length > 0
       ? items.map(bm => `
@@ -909,30 +1001,56 @@
     $('viewRoot').innerHTML = `
       <div class="page-head">
         <div>
-          <h1 class="head-with-icon">${UI.icon('bookmark', { size: 22 })}<span>Bookmarks &amp; notes</span></h1>
+          <h1 class="head-with-icon">${UI.icon('bookmark', { size: 26 })}<span>Bookmarks &amp; notes</span></h1>
           <div class="page-sub">${items.length} bookmark(s) across calls · Pin important moments to your Overview Dashboard</div>
         </div>
-        <div class="row-gap">
-          <div class="input-icon-wrap" style="width:260px">
-            <span class="input-icon">${UI.icon('search', { size: 15 })}</span>
-            <input id="bmSearchInput" type="search" class="input" placeholder="Search bookmarks & notes" value="${esc(state.bmSearch)}" />
+        <div class="page-head-actions">
+          <div class="segmented" id="bmPinSegmented">
+            <button type="button" class="filter-btn ${!state.bmPinnedOnly ? 'active' : ''}" data-bm-scope="all">All bookmarks</button>
+            <button type="button" class="filter-btn ${state.bmPinnedOnly ? 'active' : ''}" data-bm-scope="pinned">${UI.icon('pin', { size: 14 })}<span>Pinned</span></button>
           </div>
-          ${UI.checkboxHtml({ id: 'bmPinnedOnlyCb', label: 'Dashboard pinned only', checked: state.bmPinnedOnly })}
         </div>
       </div>
+
+      <div class="filter-bar">
+        <div class="input-icon-wrap" style="flex:1;min-width:240px">
+          <span class="input-icon">${UI.icon('search', { size: 16 })}</span>
+          <input id="bmSearchInput" type="search" class="input" placeholder="Search bookmarks & notes…" value="${esc(state.bmSearch)}" />
+        </div>
+        <div style="width:280px">
+          <select id="bmCallFilter" class="select">
+            <option value="" ${state.bmRecordingId === '' ? 'selected' : ''}>All calls (${recordings.length})</option>
+            ${recordings.map(r => `<option value="${esc(r.id)}" ${state.bmRecordingId === r.id ? 'selected' : ''}>${esc(r.title)}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+
       <div class="stack">${cardsHtml}</div>
     `;
 
+    UI.enhanceSelects($('viewRoot'));
+    UI.enhanceSlidingGroups($('viewRoot'));
     let debounce = null;
     $('bmSearchInput').oninput = (e) => {
       state.bmSearch = e.target.value;
       clearTimeout(debounce);
       debounce = setTimeout(() => renderBookmarks(), 220);
     };
-    $('bmPinnedOnlyCb').onchange = (e) => {
-      state.bmPinnedOnly = e.target.checked;
+    $('bmCallFilter').onchange = (e) => {
+      state.bmRecordingId = e.target.value;
       renderBookmarks();
     };
+    document.querySelectorAll('[data-bm-scope]').forEach(btn => {
+      btn.onclick = () => {
+        const nextPinned = btn.dataset.bmScope === 'pinned';
+        if (nextPinned === state.bmPinnedOnly) return;
+        state.bmPinnedOnly = nextPinned;
+        const seg = btn.closest('.segmented');
+        seg?.querySelectorAll('[data-bm-scope]').forEach(b => b.classList.toggle('active', b === btn));
+        seg?._syncIndicator?.();
+        setTimeout(() => renderBookmarks(), 160);
+      };
+    });
     document.querySelectorAll('[data-bm-jump]').forEach(btn => {
       btn.onclick = () => navigate('recording-detail', btn.dataset.bmJump, { t: btn.dataset.bmSec });
     });
@@ -2276,6 +2394,7 @@
         `).join('')
       : '<p class="muted">No dynamically generated skeleton channels active</p>';
 
+    const ltab = state.liveTab || 'recordings';
     $('viewRoot').innerHTML = `
       <div class="page-head">
         <div>
@@ -2292,67 +2411,106 @@
         <div class="kpi"><span class="kpi-label head-with-icon">${UI.icon('cube', { size: 20 })}<span>Skeleton rooms</span></span><span class="kpi-value mono">${live.skeletons.length}</span><span class="kpi-sub">Auto-scaled voice channels</span></div>
       </section>
 
-      ${activeSessionsHtml || (rec.active ? recBlock : '')}
-      ${rec.active ? liveBookmarksHtml : ''}
+      <div class="subtabs" id="liveSubtabs">
+        <button type="button" class="subtab ${ltab === 'recordings' ? 'active' : ''}" data-live-tab="recordings">${UI.icon('radio', { size: 16 })}<span>Recordings &amp; Fleet (${fs.activeRecordings})</span></button>
+        <button type="button" class="subtab ${ltab === 'offices' ? 'active' : ''}" data-live-tab="offices">${UI.icon('briefcase', { size: 16 })}<span>Personal Offices (${live.offices.length})</span></button>
+        <button type="button" class="subtab ${ltab === 'skeletons' ? 'active' : ''}" data-live-tab="skeletons">${UI.icon('cube', { size: 16 })}<span>Skeleton Rooms (${live.skeletons.length})</span></button>
+      </div>
 
-      <section class="section">
-        <div class="section-head">
-          <h2 class="head-with-icon">${UI.icon('radio', { size: 20 })}<span>Dispatch recording to any voice channel</span></h2>
-          <span class="tag mono">${idleBotsForAssign.length} bot(s) available for simultaneous rooms</span>
-        </div>
-        <form id="fleetDispatchForm" class="form-grid">
-          <div class="form-group">
-            <label class="field-label">Voice channel</label>
-            <select id="fleetChannelSelect" class="select" required>
-              ${channels.voice.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}
-            </select>
-          </div>
-          <div class="form-group">
-            <label class="field-label">Assigned bot</label>
-            <select id="fleetWorkerSelect" class="select">
-              <option value="auto">Auto-assign idle bot (${idleBotsForAssign.length} available)</option>
-              ${fleetBots.map(b => `<option value="${esc(b.id)}">${esc(b.label)} (${esc(b.botTag || b.status)})</option>`).join('')}
-            </select>
-          </div>
-          <div class="form-group">
-            <label class="field-label">Archive channel (optional)</label>
-            <select id="fleetLogSelect" class="select">
-              <option value="">Use configured default</option>
-              ${channels.text.map(c => `<option value="${esc(c.id)}">#${esc(c.name)}</option>`).join('')}
-            </select>
-          </div>
-          <div class="form-group" style="justify-content:flex-end">
-            <button type="submit" class="btn btn-primary">${UI.icon('play', { size: 16 })}<span>Start recording</span></button>
-          </div>
-        </form>
-      </section>
+      <!-- LIVE TAB 1: RECORDINGS & MULTI-BOT FLEET -->
+      <div id="livePanelRecordings" class="stack ${ltab === 'recordings' ? '' : 'hidden'}" style="gap:20px">
+        ${activeSessionsHtml || (rec.active ? recBlock : '')}
+        ${rec.active ? liveBookmarksHtml : ''}
 
-      <section class="section">
-        <div class="section-head">
-          <h2 class="head-with-icon">${UI.icon('bot', { size: 20 })}<span>Multi-bot orchestration fleet (${fleetBots.length})</span></h2>
-          <span class="tag mono">1 voice channel per bot · Spawn workers to record rooms in parallel</span>
-        </div>
-        <form id="spawnWorkerForm" class="form-grid" style="margin-bottom:16px">
-          <div class="form-group">
-            <label class="field-label">Worker bot label</label>
-            <input id="workerLabelInput" class="input" placeholder="e.g. Recorder Worker #${fleetBots.length}" />
+        <section class="section">
+          <div class="section-head">
+            <h2 class="head-with-icon">${UI.icon('radio', { size: 20 })}<span>Dispatch recording to any voice channel</span></h2>
+            <span class="tag mono">${idleBotsForAssign.length} bot(s) available for simultaneous rooms</span>
           </div>
-          <div class="form-group">
-            <label class="field-label">Discord bot token ${fleet.simulationMode ? '(optional in local preview)' : '(encrypted AES-256-GCM)'}</label>
-            <input id="workerTokenInput" type="password" class="input mono" placeholder="${fleet.simulationMode ? 'Leave blank to spawn simulated worker' : 'Paste secondary Discord bot token…'}" ${fleet.simulationMode ? '' : 'required'} />
-          </div>
-          <div class="form-group" style="justify-content:flex-end">
-            <button type="submit" class="btn btn-primary">${UI.icon('plus', { size: 16 })}<span>Spawn worker bot</span></button>
-          </div>
-        </form>
-        <div class="fleet-grid">${fleetCardsHtml}</div>
-      </section>
+          <form id="fleetDispatchForm" class="form-grid">
+            <div class="form-group">
+              <label class="field-label">Voice channel</label>
+              <select id="fleetChannelSelect" class="select" required>
+                ${channels.voice.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="field-label">Assigned bot</label>
+              <select id="fleetWorkerSelect" class="select">
+                <option value="auto">Auto-assign idle bot (${idleBotsForAssign.length} available)</option>
+                ${fleetBots.map(b => `<option value="${esc(b.id)}">${esc(b.label)} (${esc(b.botTag || b.status)})</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="field-label">Archive channel (optional)</label>
+              <select id="fleetLogSelect" class="select">
+                <option value="">Use configured default</option>
+                ${channels.text.map(c => `<option value="${esc(c.id)}">#${esc(c.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="form-group" style="justify-content:flex-end">
+              <button type="submit" class="btn btn-primary">${UI.icon('play', { size: 16 })}<span>Start recording</span></button>
+            </div>
+          </form>
+        </section>
 
-      <section class="section"><div class="section-head"><h2 class="head-with-icon">${UI.icon('briefcase', { size: 20 })}<span>Active personal offices (${live.offices.length})</span></h2></div><div class="grid-2">${officesHtml}</div></section>
-      <section class="section"><div class="section-head"><h2 class="head-with-icon">${UI.icon('cube', { size: 20 })}<span>Generated skeleton channels (${live.skeletons.length})</span></h2></div><div class="stack">${skelsHtml}</div></section>
+        <section class="section">
+          <div class="section-head">
+            <h2 class="head-with-icon">${UI.icon('bot', { size: 20 })}<span>Multi-bot orchestration fleet (${fleetBots.length})</span></h2>
+            <span class="tag mono">1 voice channel per bot · Spawn workers to record rooms in parallel</span>
+          </div>
+          <form id="spawnWorkerForm" class="form-grid" style="margin-bottom:16px">
+            <div class="form-group">
+              <label class="field-label">Worker bot label</label>
+              <input id="workerLabelInput" class="input" placeholder="e.g. Recorder Worker #${fleetBots.length}" />
+            </div>
+            <div class="form-group">
+              <label class="field-label">Discord bot token ${fleet.simulationMode ? '(optional in local preview)' : '(encrypted AES-256-GCM)'}</label>
+              <input id="workerTokenInput" type="password" class="input mono" placeholder="${fleet.simulationMode ? 'Leave blank to spawn simulated worker' : 'Paste secondary Discord bot token…'}" ${fleet.simulationMode ? '' : 'required'} />
+            </div>
+            <div class="form-group" style="justify-content:flex-end">
+              <button type="submit" class="btn btn-primary">${UI.icon('plus', { size: 16 })}<span>Spawn worker bot</span></button>
+            </div>
+          </form>
+          <div class="fleet-grid">${fleetCardsHtml}</div>
+        </section>
+      </div>
+
+      <!-- LIVE TAB 2: PERSONAL OFFICES -->
+      <div id="livePanelOffices" class="${ltab === 'offices' ? '' : 'hidden'}">
+        <section class="section"><div class="section-head"><h2 class="head-with-icon">${UI.icon('briefcase', { size: 20 })}<span>Active personal offices (${live.offices.length})</span></h2></div><div class="grid-2">${officesHtml}</div></section>
+      </div>
+
+      <!-- LIVE TAB 3: SKELETON ROOMS -->
+      <div id="livePanelSkeletons" class="${ltab === 'skeletons' ? '' : 'hidden'}">
+        <section class="section"><div class="section-head"><h2 class="head-with-icon">${UI.icon('cube', { size: 20 })}<span>Generated skeleton channels (${live.skeletons.length})</span></h2></div><div class="stack">${skelsHtml}</div></section>
+      </div>
     `;
 
     UI.enhanceSelects($('viewRoot'));
+    UI.enhanceSlidingGroups($('viewRoot'));
+    const liveTabsBar = $('liveSubtabs');
+    document.querySelectorAll('[data-live-tab]').forEach(btn => {
+      btn.onclick = () => {
+        state.liveTab = btn.dataset.liveTab;
+        document.querySelectorAll('[data-live-tab]').forEach(b => b.classList.toggle('active', b === btn));
+        liveTabsBar?._syncIndicator?.();
+        const panels = {
+          recordings: $('livePanelRecordings'),
+          offices: $('livePanelOffices'),
+          skeletons: $('livePanelSkeletons')
+        };
+        for (const [k, el] of Object.entries(panels)) {
+          const active = k === state.liveTab;
+          el.classList.toggle('hidden', !active);
+          if (active) {
+            el.classList.remove('tab-panel-anim');
+            void el.offsetWidth;
+            el.classList.add('tab-panel-anim');
+          }
+        }
+      };
+    });
     $('refreshLiveBtn').onclick = () => renderLive();
     bindLiveRecButtons();
 
@@ -2744,10 +2902,12 @@
       return;
     }
 
-    const [cfg, channels] = await Promise.all([
+    const [cfg, channels, keysData] = await Promise.all([
       api(`/api/guilds/${encodeURIComponent(gid)}/config`),
-      api(`/api/guilds/${encodeURIComponent(gid)}/channels`)
+      api(`/api/guilds/${encodeURIComponent(gid)}/channels`),
+      api('/api/keys').catch(() => ({ items: [] }))
     ]);
+    const apiKeys = keysData.items || [];
 
     const voiceMap = new Map(channels.voice.map(c => [c.id, c.name]));
     const s = cfg.settings || {};
@@ -2925,8 +3085,62 @@
       </div>
 
       <section class="section">
-        <div class="section-head"><h2 class="head-with-icon">${UI.icon('lock', { size: 16 })}<span>Temporary blacklist</span></h2></div>
+        <div class="section-head"><h2 class="head-with-icon">${UI.icon('lock', { size: 20 })}<span>Temporary blacklist</span></h2></div>
         <div class="stack">${blacklistHtml}</div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <h2 class="head-with-icon">${UI.icon('key', { size: 20 })}<span>Developer REST API &amp; keys</span></h2>
+          <div class="row-gap">
+            <a class="btn btn-secondary btn-sm mono" href="/api/v1/openapi.json" target="_blank" rel="noopener">OpenAPI 3.1 JSON</a>
+          </div>
+        </div>
+        <p class="body-muted" style="margin-top:0;margin-bottom:14px">
+          Query recordings, transcripts, bookmarks, analytics, knowledge graphs, audit logs, and grounded Call Q&amp;A programmatically via <code class="mono">${esc(window.location.origin)}/api/v1/*</code> using <code class="mono">Authorization: Bearer &lt;key&gt;</code> or <code class="mono">x-api-key</code>.
+        </p>
+        <div id="newApiKeyBanner" class="subcard hidden" style="margin-bottom:14px">
+          <div class="row-between">
+            <span class="item-title">New API key created — copy it now (shown once)</span>
+            <button type="button" class="btn btn-primary btn-sm" id="copyNewApiKeyBtn">Copy key</button>
+          </div>
+          <div id="newApiKeyValue" class="mono" style="margin-top:8px;font-size:12.5px;word-break:break-all;color:var(--accent)"></div>
+        </div>
+        <form id="createApiKeyForm" class="form-grid" style="margin-bottom:14px">
+          <div class="form-group">
+            <label class="field-label">Key name</label>
+            <input id="apiKeyNameInput" class="input" placeholder="e.g. Zapier Sync / BI Dashboard" required />
+          </div>
+          <div class="form-group">
+            <label class="field-label">Server scope</label>
+            <select id="apiKeyScopeSelect" class="select">
+              <option value="">All accessible servers</option>
+              <option value="${esc(gid)}">This server only</option>
+            </select>
+          </div>
+          <div class="form-group" style="justify-content:flex-end">
+            <button type="submit" class="btn btn-primary">${UI.icon('plus', { size: 16 })}<span>Generate API key</span></button>
+          </div>
+        </form>
+        <div class="stack" style="margin-bottom:14px">
+          ${apiKeys.length > 0
+            ? apiKeys.map(k => `
+                <div class="compact-row">
+                  <div class="row-gap">
+                    <strong>${esc(k.name)}</strong>
+                    <span class="tag mono">${esc(k.key_prefix)}</span>
+                    <span class="tag">${k.guild_id ? 'Single server' : 'All servers'}</span>
+                  </div>
+                  <div class="row-gap">
+                    <span class="muted mono" style="font-size:11.5px">${k.last_used_at ? `Used ${fmtDate(k.last_used_at)}` : `Created ${fmtDate(k.created_at)}`}</span>
+                    <button type="button" class="btn btn-secondary btn-sm" data-revoke-key="${esc(k.id)}">${UI.icon('trash', { size: 15 })}<span>Revoke</span></button>
+                  </div>
+                </div>
+              `).join('')
+            : '<p class="muted">No API keys generated yet</p>'}
+        </div>
+        <pre class="subcard mono" style="font-size:11.5px;overflow-x:auto;color:var(--text-secondary)">curl -H "Authorization: Bearer dc_live_..." "${esc(window.location.origin)}/api/v1/recordings?limit=10"
+curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d '{"question":"What decisions were made?"}' "${esc(window.location.origin)}/api/v1/ask"</pre>
       </section>
     `;
 
@@ -3021,6 +3235,44 @@
       btn.onclick = async () => {
         await api(`/api/guilds/${encodeURIComponent(gid)}/blacklist/${encodeURIComponent(btn.dataset.unban)}`, { method: 'DELETE' });
         showToast('User removed from blacklist');
+        renderSettings();
+      };
+    });
+
+    $('createApiKeyForm').onsubmit = async (e) => {
+      e.preventDefault();
+      try {
+        const created = await api('/api/keys', {
+          method: 'POST',
+          body: {
+            name: $('apiKeyNameInput').value.trim(),
+            guildId: $('apiKeyScopeSelect').value || null
+          }
+        });
+        $('apiKeyNameInput').value = '';
+        if (created?.rawKey) {
+          $('newApiKeyValue').textContent = created.rawKey;
+          $('newApiKeyBanner').classList.remove('hidden');
+          $('copyNewApiKeyBtn').onclick = async () => {
+            try {
+              await navigator.clipboard.writeText(created.rawKey);
+              showToast('API key copied to clipboard', { type: 'success' });
+            } catch {
+              showToast('Select and copy the key manually', { type: 'info' });
+            }
+          };
+          showToast(`API key "${created.name}" generated`, { type: 'success' });
+        }
+      } catch (err) {
+        showToast(err.message, { type: 'error' });
+      }
+    };
+
+    document.querySelectorAll('[data-revoke-key]').forEach(btn => {
+      btn.onclick = async () => {
+        if (!confirm('Revoke this API key immediately?')) return;
+        await api(`/api/keys/${encodeURIComponent(btn.dataset.revokeKey)}`, { method: 'DELETE' });
+        showToast('API key revoked', { type: 'warning' });
         renderSettings();
       };
     });
@@ -3403,7 +3655,7 @@
         { id: 'nav:overview', title: 'Overview', sub: 'Dashboard & analytics', icon: 'home', run: () => navigate('overview') },
         { id: 'nav:recordings', title: 'Recordings', sub: 'Search calls & transcripts', icon: 'headphones', run: () => navigate('recordings') },
         { id: 'nav:chat', title: 'Ask calls', sub: 'Chat grounded in recorded audio', icon: 'message', run: () => navigate('chat') },
-        { id: 'nav:knowledge', title: 'Knowledge graph', sub: 'Speakers, topics & decisions', icon: 'globe', run: () => navigate('knowledge') },
+        { id: 'nav:knowledge', title: 'Knowledge', sub: 'Speakers, topics & decisions', icon: 'globe', run: () => navigate('knowledge') },
         { id: 'nav:bookmarks', title: 'Bookmarks & notes', sub: 'Saved call moments', icon: 'bookmark', run: () => navigate('bookmarks') },
         { id: 'nav:live', title: 'Live voice', sub: 'Active recordings & rooms', icon: 'headset', run: () => navigate('live') },
         { id: 'nav:logs', title: 'Audit logs & rate limits', sub: 'Anti-abuse & audit trail', icon: 'receipt', run: () => navigate('logs') },
@@ -3448,7 +3700,10 @@
           title: 'Toggle light / dark theme',
           sub: 'Appearance',
           icon: 'weather-moon',
-          run: () => $('themeToggle')?.click()
+          run: () => {
+            const cur = document.documentElement.getAttribute('data-theme');
+            document.querySelector(`[data-theme-choice="${cur === 'dark' ? 'light' : 'dark'}"]`)?.click();
+          }
         },
         {
           id: 'act:sound',
@@ -3541,6 +3796,11 @@
     }
 
     trigger?.addEventListener('click', openPalette);
+    $('popSearchBtn')?.addEventListener('click', () => {
+      $('profilePopover')?.classList.add('hidden');
+      $('profileTrigger')?.setAttribute('aria-expanded', 'false');
+      openPalette();
+    });
     overlay.addEventListener('click', (e) => {
       if (e.target === overlay) closePalette();
     });
@@ -3613,7 +3873,15 @@
       else if (state.route === 'settings') await renderSettings();
     } catch (err) {
       if (err.message !== 'Unauthorized') {
-        root.innerHTML = `<div class="empty-state">${UI.icon('bug', { size: 30 })}<div>${esc(err.message)}</div></div>`;
+        root.innerHTML = `
+          <div class="error-state-plain">
+            ${UI.icon('warning', { size: 34 })}
+            <h2>${esc(err.message || 'Something went wrong')}</h2>
+            <p>Could not reach the Discord Calls backend. Check that the bot server is running and try again.</p>
+            <button type="button" class="btn btn-secondary btn-sm" id="retryErrorBtn">${UI.icon('reset', { size: 15 })}<span>Try again</span></button>
+          </div>
+        `;
+        if ($('retryErrorBtn')) $('retryErrorBtn').onclick = () => renderCurrentRoute();
       }
     }
 
@@ -3629,24 +3897,44 @@
 
   // ---- Init ----
   async function init() {
-    const savedTheme = localStorage.getItem('dc_theme') || 'dark';
-    const syncThemeUi = (t) => {
-      document.documentElement.setAttribute('data-theme', t);
-      $('themeToggle').title = t === 'dark' ? 'Switch to light mode' : 'Switch to dark mode';
-      $('themeToggle').classList.toggle('active', t === 'light');
+    // 3-way Theme (System / Light / Dark)
+    const mqLight = window.matchMedia?.('(prefers-color-scheme: light)');
+    let themePref = localStorage.getItem('dc_theme') || 'dark';
+    const applyTheme = (pref) => {
+      themePref = ['system', 'light', 'dark'].includes(pref) ? pref : 'dark';
+      localStorage.setItem('dc_theme', themePref);
+      const effective = themePref === 'system' ? (mqLight?.matches ? 'light' : 'dark') : themePref;
+      document.documentElement.setAttribute('data-theme', effective);
+      document.querySelectorAll('[data-theme-choice]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.themeChoice === themePref);
+      });
     };
-    syncThemeUi(savedTheme);
+    applyTheme(themePref);
+    mqLight?.addEventListener?.('change', () => { if (themePref === 'system') applyTheme('system'); });
+    document.querySelectorAll('[data-theme-choice]').forEach(btn => {
+      btn.onclick = () => applyTheme(btn.dataset.themeChoice);
+    });
 
-    $('themeToggle').onclick = () => {
-      const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-      localStorage.setItem('dc_theme', next);
-      syncThemeUi(next);
+    // Language toggle (PT / EN)
+    let uiLang = localStorage.getItem('dc_ui_lang') || 'en';
+    const applyLang = (lang, notify = false) => {
+      uiLang = lang === 'pt' ? 'pt' : 'en';
+      localStorage.setItem('dc_ui_lang', uiLang);
+      document.documentElement.lang = uiLang;
+      document.querySelectorAll('[data-lang-choice]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.langChoice === uiLang);
+      });
+      if (notify) showToast(uiLang === 'pt' ? 'Idioma definido para Português (PT)' : 'Language set to English (EN)', { type: 'info' });
     };
+    applyLang(uiLang, false);
+    document.querySelectorAll('[data-lang-choice]').forEach(btn => {
+      btn.onclick = () => applyLang(btn.dataset.langChoice, true);
+    });
 
+    // Icon sounds iOS switch
     const syncSoundUi = () => {
       const on = UI.isSoundEnabled();
-      $('soundToggle').title = on ? 'Icon sounds on' : 'Icon sounds muted';
-      $('soundToggle').classList.toggle('active', on);
+      $('soundToggle')?.setAttribute('aria-checked', on ? 'true' : 'false');
       UI.setSoundEnabled(on);
     };
     syncSoundUi();
@@ -3655,6 +3943,31 @@
       syncSoundUi();
       showToast(UI.isSoundEnabled() ? 'Icon sounds enabled' : 'Icon sounds muted');
     };
+
+    // Bottom Profile Card + Floating Popover
+    const profileTrigger = $('profileTrigger');
+    const profilePopover = $('profilePopover');
+    const popHint = $('popShortcutHint');
+    if (popHint) {
+      const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || '');
+      popHint.textContent = isMac ? '⌘K' : 'Ctrl K';
+    }
+    const closeProfilePopover = () => {
+      profilePopover?.classList.add('hidden');
+      profileTrigger?.setAttribute('aria-expanded', 'false');
+    };
+    profileTrigger?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const willOpen = profilePopover?.classList.contains('hidden');
+      profilePopover?.classList.toggle('hidden', !willOpen);
+      profileTrigger?.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    });
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('#profileMenuWrap')) closeProfilePopover();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeProfilePopover();
+    });
 
     UI.mountAsciiFooter();
     initCommandPalette();
@@ -3686,6 +3999,11 @@
     };
 
     $('logoutBtn').onclick = async () => {
+      closeProfilePopover();
+      if (!state.authMeta?.authRequired) {
+        showToast('Running in local preview without authentication', { type: 'info' });
+        return;
+      }
       await fetch('/api/auth/sign-out', {
         method: 'POST',
         credentials: 'same-origin',
@@ -3701,6 +4019,7 @@
 
     $('guildSelect').onchange = (e) => {
       state.selectedGuildId = e.target.value;
+      syncProfileGuildLabel();
       renderCurrentRoute();
     };
 
@@ -3710,6 +4029,7 @@
     if (authStatus.authenticated) {
       showApp(authStatus);
       await loadBootstrap();
+      syncProfileGuildLabel();
       await renderCurrentRoute();
     } else {
       const urlErr = new URLSearchParams(window.location.search).get('error');

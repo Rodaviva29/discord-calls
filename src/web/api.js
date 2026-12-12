@@ -147,8 +147,48 @@ function streamAudioFile(req, res, filePath) {
 }
 
 async function handleApiRequest(req, res, urlObj, client) {
-    const pathname = urlObj.pathname;
+    const rawPathname = urlObj.pathname;
     const method = req.method.toUpperCase();
+
+    // ---- OpenAPI 3.1 Specification for External REST API (/api/v1/openapi.json) ----
+    if ((rawPathname === '/api/v1/openapi.json' || rawPathname === '/api/openapi.json') && method === 'GET') {
+        const origin = `${req.headers['x-forwarded-proto'] || 'http'}://${req.headers.host || 'localhost:3000'}`;
+        return sendJson(res, 200, {
+            openapi: '3.1.0',
+            info: {
+                title: 'Discord Calls REST API',
+                version: '1.0.0',
+                description: 'Query voice recordings, speaker-aware transcripts, bookmarks, analytics, knowledge graphs, audit logs, and grounded Call Q&A via Bearer or x-api-key authentication.'
+            },
+            servers: [{ url: `${origin}/api/v1` }],
+            components: {
+                securitySchemes: {
+                    bearerAuth: { type: 'http', scheme: 'bearer' },
+                    apiKeyHeader: { type: 'apiKey', in: 'header', name: 'x-api-key' }
+                }
+            },
+            security: [{ bearerAuth: [] }, { apiKeyHeader: [] }],
+            paths: {
+                '/status': { get: { summary: 'Bot & multi-bot fleet status' } },
+                '/guilds': { get: { summary: 'List accessible Discord servers' } },
+                '/recordings': { get: { summary: 'Query recordings with search, speaker, mode, tone, and date filters' } },
+                '/recordings/{id}': { get: { summary: 'Fetch full recording detail, segments, participants, and bookmarks' } },
+                '/bookmarks': { get: { summary: 'List bookmarks with optional guildId, recordingId, pinned, and search filters' } },
+                '/knowledge-graph': { get: { summary: 'Cross-call knowledge graph (calls, speakers, topics, decisions, bookmarks)' } },
+                '/analytics': { get: { summary: 'Voice activity, top speakers, and sentiment trends' } },
+                '/logs': { get: { summary: 'Audit trail, rate limits, and active temporary blacklist' } },
+                '/fleet': { get: { summary: 'Multi-bot orchestration fleet snapshot and active simultaneous recordings' } },
+                '/ask': { post: { summary: 'Ask a question strictly grounded in recorded calls (refuses off-topic)' } }
+            }
+        });
+    }
+
+    // Support versioned external API prefix: /api/v1/* -> /api/* (and /api/v1/ask -> /api/chat/ask)
+    const pathname = rawPathname === '/api/v1/ask'
+        ? '/api/chat/ask'
+        : rawPathname.startsWith('/api/v1/')
+            ? `/api/${rawPathname.slice('/api/v1/'.length)}`
+            : rawPathname;
 
     // ---- Auth metadata endpoint (public) ----
     if (pathname === '/api/auth/me' && method === 'GET') {
@@ -301,11 +341,13 @@ async function handleApiRequest(req, res, urlObj, client) {
             return sendJson(res, 403, { error: 'Forbidden: you do not manage this server' });
         }
         const pinnedOnly = (urlObj.searchParams.get('pinned') || '').toLowerCase() === 'true';
+        const recordingId = urlObj.searchParams.get('recordingId') || null;
         const search = urlObj.searchParams.get('search') || '';
         const limit = Math.min(200, Math.max(1, Number.parseInt(urlObj.searchParams.get('limit') || '100', 10) || 100));
         const data = await db.listBookmarks({
             guildIds: allowedGuildIds,
             guildId: requestedGuildId,
+            recordingId,
             pinnedOnly,
             search,
             limit
@@ -650,6 +692,36 @@ async function handleApiRequest(req, res, urlObj, client) {
         }
     }
 
+    // ---- Developer API Keys Management (/api/keys) ----
+    if (pathname === '/api/keys' && method === 'GET') {
+        const items = await db.listApiKeys();
+        return sendJson(res, 200, { items });
+    }
+
+    if (pathname === '/api/keys' && method === 'POST') {
+        try {
+            const body = await readJsonBody(req);
+            const guildId = body.guildId ? String(body.guildId) : null;
+            if (guildId && !auth.canAccessGuild(allowedGuildIds, guildId)) {
+                return sendJson(res, 403, { error: 'Forbidden: you do not manage this server' });
+            }
+            const created = await db.createApiKey({
+                name: body.name || 'External API Key',
+                guildId,
+                scopes: body.scopes || 'read,ask'
+            });
+            return sendJson(res, 201, created);
+        } catch (err) {
+            return sendJson(res, 400, { error: err.message });
+        }
+    }
+
+    const keyMatch = pathname.match(/^\/api\/keys\/([^/]+)$/);
+    if (keyMatch && method === 'DELETE') {
+        const ok = await db.deleteApiKey(decodeURIComponent(keyMatch[1]));
+        return sendJson(res, ok ? 200 : 404, ok ? { ok: true } : { error: 'API key not found' });
+    }
+
     // ---- Recordings List ----
     if (pathname === '/api/recordings' && method === 'GET') {
         const requestedGuildId = urlObj.searchParams.get('guildId') || null;
@@ -657,12 +729,22 @@ async function handleApiRequest(req, res, urlObj, client) {
             return sendJson(res, 403, { error: 'Forbidden: you do not manage this server' });
         }
         const search = urlObj.searchParams.get('search') || '';
+        const speaker = urlObj.searchParams.get('speaker') || '';
+        const mode = urlObj.searchParams.get('mode') || '';
+        const tone = urlObj.searchParams.get('tone') || '';
+        const from = urlObj.searchParams.get('from') ? Number(urlObj.searchParams.get('from')) : null;
+        const to = urlObj.searchParams.get('to') ? Number(urlObj.searchParams.get('to')) : null;
         const limit = Math.min(100, Math.max(1, Number.parseInt(urlObj.searchParams.get('limit') || '50', 10) || 50));
         const offset = Math.max(0, Number.parseInt(urlObj.searchParams.get('offset') || '0', 10) || 0);
         const list = await db.listRecordings({
             guildIds: allowedGuildIds,
             guildId: requestedGuildId,
             search,
+            speaker,
+            mode,
+            tone,
+            from,
+            to,
             limit,
             offset
         });

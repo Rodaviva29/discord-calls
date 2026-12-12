@@ -214,6 +214,7 @@ function createMockPgPool() {
         chat_sessions: new Map(),
         chat_messages: [],
         worker_bots: new Map(),
+        api_keys: new Map(),
         nextMarkerId: 1,
         nextChatMsgId: 1
     };
@@ -571,6 +572,31 @@ function createMockPgPool() {
         }
         if (s.startsWith('DELETE FROM worker_bots WHERE id = $1')) {
             const ok = state.worker_bots.delete(params[0]);
+            return { rows: [], rowCount: ok ? 1 : 0 };
+        }
+        if (s.startsWith('INSERT INTO api_keys')) {
+            const row = {
+                id: params[0], name: params[1], key_hash: params[2], key_prefix: params[3],
+                guild_id: params[4], scopes: params[5], last_used_at: null, created_at: params[6]
+            };
+            state.api_keys.set(row.id, row);
+            return { rows: [row], rowCount: 1 };
+        }
+        if (s.startsWith('SELECT id, name, key_prefix, guild_id, scopes, last_used_at, created_at FROM api_keys')) {
+            const rows = [...state.api_keys.values()].sort((a, b) => b.created_at - a.created_at);
+            return { rows, rowCount: rows.length };
+        }
+        if (s.startsWith('SELECT id, name, key_prefix, guild_id, scopes FROM api_keys WHERE key_hash = $1')) {
+            const found = [...state.api_keys.values()].find(k => k.key_hash === params[0]);
+            return { rows: found ? [found] : [], rowCount: found ? 1 : 0 };
+        }
+        if (s.startsWith('UPDATE api_keys SET last_used_at = $1 WHERE id = $2')) {
+            const k = state.api_keys.get(params[1]);
+            if (k) k.last_used_at = params[0];
+            return { rows: [], rowCount: k ? 1 : 0 };
+        }
+        if (s.startsWith('DELETE FROM api_keys WHERE id = $1')) {
+            const ok = state.api_keys.delete(params[0]);
             return { rows: [], rowCount: ok ? 1 : 0 };
         }
         if (s.startsWith('SELECT "accountId" FROM "account"')) {
@@ -938,6 +964,37 @@ async function runDbAndWebTests() {
         });
         assert.strictEqual(stopA.status, 200);
         await stopA.json();
+
+        // Verify External Developer REST API (/api/v1/* + OpenAPI + DB API Keys)
+        const openapiRes = await fetch(`${base}/api/v1/openapi.json`);
+        assert.strictEqual(openapiRes.status, 200);
+        const openapiJson = await openapiRes.json();
+        assert.strictEqual(openapiJson.openapi, '3.1.0');
+
+        const genKeyRes = await fetch(`${base}/api/keys`, {
+            method: 'POST',
+            headers: { ...authHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: 'CI External Reader', guildId: 'guild_1' })
+        });
+        assert.strictEqual(genKeyRes.status, 201);
+        const genKey = await genKeyRes.json();
+        assert(genKey.rawKey.startsWith('dc_live_'));
+
+        const v1RecsRes = await fetch(`${base}/api/v1/recordings?limit=10`, {
+            headers: { 'x-api-key': genKey.rawKey }
+        });
+        assert.strictEqual(v1RecsRes.status, 200);
+        const v1Recs = await v1RecsRes.json();
+        assert(v1Recs.items.length >= 1, 'Expected /api/v1/recordings to work with DB API key');
+
+        const v1AskRes = await fetch(`${base}/api/v1/ask`, {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${genKey.rawKey}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ question: 'What did Sofia say about the launch plan?' })
+        });
+        assert.strictEqual(v1AskRes.status, 200);
+        const v1Ask = await v1AskRes.json();
+        assert.strictEqual(v1Ask.answered, true);
 
         // Verify skeleton numbering format helpers (digits, zero-padded, roman)
         const ChannelManager = require('../src/managers/ChannelManager');

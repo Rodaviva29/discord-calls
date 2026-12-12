@@ -75,7 +75,7 @@
             </button>
             <button class="nav-item" data-route="knowledge" type="button">
               <jigg-icon name="globe" variant="outline" size="18" animate="hover"></jigg-icon>
-              <span>Knowledge graph</span>
+              <span>Knowledge</span>
             </button>
             <button class="nav-item" data-route="bookmarks" type="button">
               <jigg-icon name="bookmark" variant="outline" size="18" animate="hover"></jigg-icon>
@@ -111,19 +111,90 @@
           <span id="botPing" class="sidebar-ping mono"></span>
         </div>
 
-        <div class="sidebar-dock">
-          <div id="userBadge" class="user-badge-inline hidden"></div>
-          <div class="dock-actions">
-            <button id="themeToggle" class="dock-btn" type="button" title="Switch light / dark theme" aria-label="Switch theme">
-              <jigg-icon name="weather-moon" variant="outline" size="16" animate="hover"></jigg-icon>
-            </button>
-            <button id="soundToggle" class="dock-btn" type="button" title="Icon sounds muted" aria-label="Icon sounds">
-              <jigg-icon name="bell" variant="outline" size="16" animate="hover"></jigg-icon>
-            </button>
-            <button id="logoutBtn" class="dock-btn hidden" type="button" title="Sign out" aria-label="Sign out">
-              <span class="nav-bonus-icon" data-bonus-icon="sign-out" data-bonus-size="16"></span>
-            </button>
+        <div class="profile-menu-wrap" id="profileMenuWrap">
+          <!-- Floating Profile Popover (replicated sleek dark card) -->
+          <div id="profilePopover" class="profile-popover hidden" role="menu" aria-label="Account and preferences">
+            <div class="profile-pop-head">
+              <div class="profile-avatar-wrap lg" id="popAvatarWrap">
+                <div class="user-avatar lg">A</div>
+                <span class="profile-online-dot"></span>
+              </div>
+              <div class="profile-pop-identity">
+                <div class="profile-pop-name" id="popUserName">Local Admin</div>
+                <div class="profile-pop-sub">
+                  <span class="profile-role-pill" id="popUserRole">Admin</span>
+                  <span class="profile-guild-name" id="popGuildName">All servers</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="profile-pop-divider"></div>
+
+            <div class="profile-pop-rows">
+              <div class="profile-pop-row">
+                <span class="profile-pop-label">Theme</span>
+                <div class="pop-seg" role="group" aria-label="Theme">
+                  <button type="button" class="pop-seg-btn" data-theme-choice="system" title="System theme" aria-label="System theme">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>
+                  </button>
+                  <button type="button" class="pop-seg-btn" data-theme-choice="light" title="Light theme" aria-label="Light theme">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+                  </button>
+                  <button type="button" class="pop-seg-btn" data-theme-choice="dark" title="Dark theme" aria-label="Dark theme">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+                  </button>
+                </div>
+              </div>
+
+              <div class="profile-pop-row">
+                <span class="profile-pop-label">Language</span>
+                <div class="pop-seg" role="group" aria-label="Language">
+                  <button type="button" class="pop-seg-btn pop-seg-text" data-lang-choice="pt">PT</button>
+                  <button type="button" class="pop-seg-btn pop-seg-text" data-lang-choice="en">EN</button>
+                </div>
+              </div>
+
+              <div class="profile-pop-row">
+                <span class="profile-pop-label">Icon sounds</span>
+                <button type="button" id="soundToggle" class="ios-switch" role="switch" aria-checked="false" aria-label="Toggle icon sounds">
+                  <span class="ios-switch-thumb"></span>
+                </button>
+              </div>
+            </div>
+
+            <div class="profile-pop-divider"></div>
+
+            <div class="profile-pop-actions">
+              <button type="button" class="profile-pop-action" id="popSearchBtn">
+                <span class="profile-pop-action-left">
+                  <span class="nav-bonus-icon" data-bonus-icon="search" data-bonus-size="15"></span>
+                  <span>Search</span>
+                </span>
+                <kbd id="popShortcutHint" class="cmdk-kbd">Ctrl K</kbd>
+              </button>
+              <button type="button" class="profile-pop-action" id="logoutBtn">
+                <span class="profile-pop-action-left">
+                  <span class="nav-bonus-icon" data-bonus-icon="sign-out" data-bonus-size="15"></span>
+                  <span>Sign out</span>
+                </span>
+              </button>
+            </div>
           </div>
+
+          <!-- Bottom Profile Trigger Card -->
+          <button type="button" id="profileTrigger" class="profile-trigger" aria-haspopup="menu" aria-expanded="false">
+            <div class="profile-trigger-left">
+              <div class="profile-avatar-wrap" id="triggerAvatarWrap">
+                <div class="user-avatar">A</div>
+                <span class="profile-online-dot"></span>
+              </div>
+              <div class="user-info">
+                <span class="user-name" id="triggerUserName">Local Admin</span>
+                <span class="user-role" id="triggerUserRole">Admin · owner</span>
+              </div>
+            </div>
+            <svg class="profile-chevrons" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></svg>
+          </button>
         </div>
       </div>
     </aside>
@@ -146,7 +217,7 @@
               <a href="#/overview">Overview</a>
               <a href="#/recordings">Recordings</a>
               <a href="#/chat">Ask calls</a>
-              <a href="#/knowledge">Knowledge graph</a>
+              <a href="#/knowledge">Knowledge</a>
               <a href="#/bookmarks">Bookmarks</a>
               <a href="#/logs">Audit logs</a>
               <a href="https://github.com/Rodaviva29/discord-calls" target="_blank" rel="noopener">GitHub</a>

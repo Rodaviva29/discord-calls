@@ -221,6 +221,17 @@ async function initDatabase() {
             auto_start BOOLEAN NOT NULL DEFAULT TRUE,
             created_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
         );
+
+        CREATE TABLE IF NOT EXISTS api_keys (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            key_hash TEXT NOT NULL UNIQUE,
+            key_prefix TEXT NOT NULL,
+            guild_id TEXT,
+            scopes TEXT NOT NULL DEFAULT 'read',
+            last_used_at BIGINT,
+            created_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
+        );
     `);
 
     schemaInitialized = true;
@@ -624,7 +635,18 @@ async function saveRecording({
     }
 }
 
-async function listRecordings({ guildIds = null, guildId = null, search = '', limit = 50, offset = 0 } = {}) {
+async function listRecordings({
+    guildIds = null,
+    guildId = null,
+    search = '',
+    speaker = '',
+    mode = '',
+    tone = '',
+    from = null,
+    to = null,
+    limit = 50,
+    offset = 0
+} = {}) {
     const pool = getPool();
     const where = [];
     const params = [];
@@ -642,6 +664,32 @@ async function listRecordings({ guildIds = null, guildId = null, search = '', li
         params.push(`%${search.trim()}%`);
         const p = `$${params.length}`;
         where.push(`(r.title ILIKE ${p} OR r.overview ILIKE ${p} OR r.transcript_text ILIKE ${p} OR r.channel_name ILIKE ${p})`);
+    }
+
+    if (speaker && speaker.trim()) {
+        params.push(`%${speaker.trim()}%`);
+        const p = `$${params.length}`;
+        where.push(`(EXISTS (SELECT 1 FROM recording_participants p2 WHERE p2.recording_id = r.id AND p2.display_name ILIKE ${p}) OR r.transcript_text ILIKE ${p})`);
+    }
+
+    if (mode && mode.trim()) {
+        params.push(mode.trim().toLowerCase());
+        where.push(`LOWER(r.mode) = $${params.length}`);
+    }
+
+    if (tone && tone.trim()) {
+        params.push(tone.trim().toLowerCase());
+        where.push(`LOWER(r.overall_tone) = $${params.length}`);
+    }
+
+    if (from && Number.isFinite(Number(from))) {
+        params.push(Number(from));
+        where.push(`r.recorded_at >= $${params.length}`);
+    }
+
+    if (to && Number.isFinite(Number(to))) {
+        params.push(Number(to));
+        where.push(`r.recorded_at <= $${params.length}`);
     }
 
     const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
@@ -813,7 +861,7 @@ async function deleteRecordingMarker(recordingId, markerId) {
     return res.rowCount > 0;
 }
 
-async function listBookmarks({ guildIds = null, guildId = null, pinnedOnly = false, search = '', limit = 100 } = {}) {
+async function listBookmarks({ guildIds = null, guildId = null, recordingId = null, pinnedOnly = false, search = '', limit = 100 } = {}) {
     const pool = getPool();
     const where = [];
     const params = [];
@@ -825,6 +873,11 @@ async function listBookmarks({ guildIds = null, guildId = null, pinnedOnly = fal
         if (guildIds.length === 0) return { items: [] };
         params.push(guildIds);
         where.push(`r.guild_id = ANY($${params.length}::text[])`);
+    }
+
+    if (recordingId && String(recordingId).trim()) {
+        params.push(String(recordingId).trim());
+        where.push(`m.recording_id = $${params.length}`);
     }
 
     if (pinnedOnly) {
@@ -1465,6 +1518,71 @@ async function deleteWorkerBot(id) {
     return res.rowCount > 0;
 }
 
+// ==================== EXTERNAL DEVELOPER API KEYS ====================
+
+const crypto = require('crypto');
+
+function hashApiKey(rawKey) {
+    return crypto.createHash('sha256').update(String(rawKey || '')).digest('hex');
+}
+
+async function listApiKeys() {
+    const pool = getPool();
+    const res = await pool.query(
+        `SELECT id, name, key_prefix, guild_id, scopes, last_used_at, created_at
+         FROM api_keys ORDER BY created_at DESC`
+    );
+    return res.rows.map(r => ({
+        ...r,
+        last_used_at: r.last_used_at ? Number(r.last_used_at) : null,
+        created_at: Number(r.created_at) || 0
+    }));
+}
+
+async function createApiKey({ name = 'API Key', guildId = null, scopes = 'read' } = {}) {
+    const pool = getPool();
+    const now = Date.now();
+    const id = `key_${now}_${crypto.randomBytes(3).toString('hex')}`;
+    const rawKey = `dc_live_${crypto.randomBytes(24).toString('hex')}`;
+    const keyHash = hashApiKey(rawKey);
+    const keyPrefix = `${rawKey.slice(0, 14)}…`;
+    const cleanName = String(name || 'API Key').trim().slice(0, 64) || 'API Key';
+    const cleanScopes = String(scopes || 'read').slice(0, 64);
+
+    const res = await pool.query(
+        `INSERT INTO api_keys (id, name, key_hash, key_prefix, guild_id, scopes, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING id, name, key_prefix, guild_id, scopes, last_used_at, created_at`,
+        [id, cleanName, keyHash, keyPrefix, guildId || null, cleanScopes, now]
+    );
+    const row = res.rows[0];
+    return row ? { ...row, created_at: Number(row.created_at), rawKey } : null;
+}
+
+async function verifyApiKey(rawKey) {
+    if (!rawKey || !String(rawKey).startsWith('dc_live_')) return null;
+    try {
+        const pool = getPool();
+        const keyHash = hashApiKey(rawKey);
+        const res = await pool.query(
+            `SELECT id, name, key_prefix, guild_id, scopes FROM api_keys WHERE key_hash = $1 LIMIT 1`,
+            [keyHash]
+        );
+        const row = res.rows[0];
+        if (!row) return null;
+        await pool.query('UPDATE api_keys SET last_used_at = $1 WHERE id = $2', [Date.now(), row.id]).catch(() => {});
+        return row;
+    } catch {
+        return null;
+    }
+}
+
+async function deleteApiKey(id) {
+    const pool = getPool();
+    const res = await pool.query('DELETE FROM api_keys WHERE id = $1', [id]);
+    return res.rowCount > 0;
+}
+
 module.exports = {
     getPool,
     setPoolForTests,
@@ -1496,5 +1614,9 @@ module.exports = {
     listWorkerBots,
     saveWorkerBot,
     updateWorkerBotMeta,
-    deleteWorkerBot
+    deleteWorkerBot,
+    listApiKeys,
+    createApiKey,
+    verifyApiKey,
+    deleteApiKey
 };

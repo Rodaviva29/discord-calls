@@ -153,18 +153,32 @@ async function getRequestSession(req) {
         };
     }
 
-    // Optional Bearer API key for scripts / CI / headless access
-    const apiKey = process.env.WEB_PANEL_API_KEY?.trim();
+    // Optional Bearer or x-api-key header for scripts / CI / external REST API access
+    const envApiKey = process.env.WEB_PANEL_API_KEY?.trim();
     const authHeader = req.headers.authorization || '';
-    if (apiKey && authHeader.startsWith('Bearer ')) {
-        const token = authHeader.slice(7).trim();
-        if (timingSafeEqualStr(token, apiKey)) {
+    const xApiKey = typeof req.headers['x-api-key'] === 'string' ? req.headers['x-api-key'].trim() : '';
+    const candidateToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : xApiKey;
+
+    if (candidateToken) {
+        if (envApiKey && timingSafeEqualStr(candidateToken, envApiKey)) {
             return {
                 authenticated: true,
                 user: { id: 'api-key', name: 'API Key', email: null, image: null },
                 discordUserId: null,
                 isSuperAdmin: true,
                 method: 'api_key'
+            };
+        }
+        const dbKey = await db.verifyApiKey(candidateToken);
+        if (dbKey) {
+            return {
+                authenticated: true,
+                user: { id: dbKey.id, name: dbKey.name, email: null, image: null },
+                discordUserId: null,
+                isSuperAdmin: !dbKey.guild_id,
+                scopedGuildId: dbKey.guild_id || null,
+                scopes: dbKey.scopes || 'read',
+                method: 'db_api_key'
             };
         }
     }
@@ -207,6 +221,7 @@ async function getRequestSession(req) {
  */
 async function getAccessibleGuildIds(client, session) {
     if (!session?.authenticated) return [];
+    if (session.scopedGuildId) return [session.scopedGuildId];
     if (session.isSuperAdmin) return null;
     if (!session.discordUserId || !client?.guilds?.cache) return [];
 
