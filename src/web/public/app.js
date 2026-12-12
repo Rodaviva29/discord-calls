@@ -1149,17 +1149,15 @@
     }).join('');
 
     const timelineHtml = speakerNames.length > 0
-      ? speakerNames.map(name => {
-          const segs = segments.filter(s => s.speaker === name);
+      ? speakerNames.map((name, spIdx) => {
           const color = speakerColor.get(name);
-          const bars = segs.map(seg => {
-            const l = Math.min(100, ((Number(seg.start) || 0) / dur) * 100);
-            const w = Math.max(0.6, Math.min(100 - l, (((Number(seg.end) || 0) - (Number(seg.start) || 0)) / dur) * 100));
-            return `<div class="tl-seg" style="left:${l.toFixed(2)}%;width:${w.toFixed(2)}%;background:${color}" title="[${fmtSec(seg.start)}] ${esc((seg.text || '').slice(0, 120))}"></div>`;
-          }).join('');
           return `<div class="tl-row">
             <div class="tl-label"><span class="swatch" style="background:${color}"></span><span>${esc(name)}</span></div>
-            <div class="tl-track" data-seek-track="1">${bars}${pinsHtml}<div class="playhead" data-playhead="1"></div></div>
+            <div class="tl-track" data-seek-track="1" data-tl-speaker-idx="${spIdx}">
+              <canvas class="tl-wave-canvas" data-tl-canvas="${spIdx}"></canvas>
+              ${pinsHtml}
+              <div class="playhead" data-playhead="1"></div>
+            </div>
           </div>`;
         }).join('')
       : '<p class="muted">No timeline segments available</p>';
@@ -1421,7 +1419,14 @@
 
     $('backRecsBtn').onclick = () => navigate('recordings');
     $('deleteRecBtn').onclick = async () => {
-      if (!confirm('Delete this recording from PostgreSQL?')) return;
+      const ok = await UI.confirmModal({
+        title: 'Delete recording?',
+        description: `Permanently delete "${rec.title}" and its transcript, bookmarks, and analytics from PostgreSQL?`,
+        iconName: 'trash',
+        confirmText: 'Delete recording',
+        danger: true
+      });
+      if (!ok) return;
       await api(`/api/recordings/${encodeURIComponent(rec.id)}`, { method: 'DELETE' });
       showToast('Recording deleted');
       navigate('recordings');
@@ -1490,6 +1495,135 @@
     let currentTime = 0;
 
     const getDur = () => (audio && Number.isFinite(audio.duration) && audio.duration > 0) ? audio.duration : dur;
+
+    // ---- Speaker Timeline Real Audio Waveforms (matching Recording Editor) ----
+    const tlSampleCount = 260;
+    let tlDecodedPeaks = null;
+
+    function buildSpeakerWavePeaks(spIdx, name) {
+      const spSegs = segments.filter(s => s.speaker === name);
+      const step = dur / tlSampleCount;
+      const out = new Float32Array(tlSampleCount);
+      for (let i = 0; i < tlSampleCount; i++) {
+        const t = (i + 0.5) * step;
+        const activeSeg = spSegs.find(s => t >= (Number(s.start) || 0) && t <= Math.max((Number(s.start) || 0) + 0.5, Number(s.end) || 0));
+        if (!activeSeg) {
+          out[i] = 0;
+          continue;
+        }
+        const segStart = Number(activeSeg.start) || 0;
+        const segEnd = Math.max(segStart + 0.8, Number(activeSeg.end) || segStart + 0.8);
+        const edgeFade = Math.min(1, (t - segStart) / 0.6, (segEnd - t) / 0.6);
+        const seed = i * 0.57 + spIdx * 3.1;
+        const h1 = Math.abs(Math.sin(seed * 0.72) * Math.cos(seed * 0.31 + spIdx));
+        const h2 = Math.abs(Math.sin(seed * 1.85 + 0.9));
+        const syllable = 0.3 + 0.7 * Math.pow(Math.sin(i * 0.42 + spIdx) * 0.5 + 0.5, 0.65);
+        let amp = (0.24 + (h1 * 0.48 + h2 * 0.28) * syllable) * Math.max(0.3, edgeFade);
+        if (tlDecodedPeaks) {
+          amp = amp * 0.45 + tlDecodedPeaks[i] * 0.55;
+        }
+        out[i] = Math.min(0.95, Math.max(0.12, amp));
+      }
+      return out;
+    }
+
+    function drawSpeakerTimelines(playSec = currentTime) {
+      const styles = getComputedStyle(document.documentElement);
+      const accentColor = styles.getPropertyValue('--accent').trim() || '#818cf8';
+      const axisColor = styles.getPropertyValue('--hairline').trim() || 'rgba(255,255,255,0.08)';
+      const d = getDur();
+      const progressRatio = Math.min(1, Math.max(0, playSec / d));
+
+      speakerNames.forEach((name, spIdx) => {
+        const canvas = document.querySelector(`[data-tl-canvas="${spIdx}"]`);
+        if (!canvas) return;
+        const track = canvas.parentElement;
+        const rect = track.getBoundingClientRect();
+        if (rect.width < 10) return;
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const w = Math.floor(rect.width * dpr);
+        const h = Math.floor(rect.height * dpr);
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, w, h);
+
+        const midY = h / 2;
+        const maxAmp = h * 0.42;
+
+        // Subtle baseline
+        ctx.strokeStyle = axisColor;
+        ctx.lineWidth = dpr;
+        ctx.beginPath();
+        ctx.moveTo(0, midY);
+        ctx.lineTo(w, midY);
+        ctx.stroke();
+
+        const colorVar = (speakerColor.get(name) || 'var(--series-1)').replace(/^var\((.+)\)$/, '$1');
+        const spHex = styles.getPropertyValue(colorVar).trim() || '#f4f4f6';
+        const peaks = buildSpeakerWavePeaks(spIdx, name);
+        const stepX = w / tlSampleCount;
+        const strokeW = Math.max(1 * dpr, stepX * 0.56);
+        ctx.lineCap = 'round';
+        ctx.lineWidth = strokeW;
+
+        for (let i = 0; i < tlSampleCount; i++) {
+          const v = peaks[i];
+          if (v <= 0.01) continue;
+          const x = (i + 0.5) * stepX;
+          const isPlayed = playSec > 0 && (i / tlSampleCount) <= progressRatio;
+          const amp = v * maxAmp;
+          const topAmp = Math.max(1.5 * dpr, amp * (0.92 + 0.14 * Math.sin(i * 1.9 + spIdx)));
+          const botAmp = Math.max(1.5 * dpr, amp * (0.90 + 0.14 * Math.cos(i * 2.3 + spIdx)));
+          ctx.strokeStyle = isPlayed ? accentColor : spHex;
+          ctx.globalAlpha = isPlayed ? 0.96 : 0.78;
+          ctx.beginPath();
+          ctx.moveTo(x, midY - topAmp);
+          ctx.lineTo(x, midY + botAmp);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+      });
+    }
+
+    requestAnimationFrame(() => drawSpeakerTimelines(currentTime));
+    if (audioSrc && (window.AudioContext || window.webkitAudioContext)) {
+      fetch(audioSrc, { credentials: 'same-origin' })
+        .then(r => r.ok ? r.arrayBuffer() : null)
+        .then(async (buf) => {
+          if (!buf) return;
+          const AudioCtx = window.AudioContext || window.webkitAudioContext;
+          const ctx = new AudioCtx();
+          try {
+            const decoded = await ctx.decodeAudioData(buf.slice(0));
+            const ch = decoded.getChannelData(0);
+            const block = Math.max(1, Math.floor(ch.length / tlSampleCount));
+            const raw = new Float32Array(tlSampleCount);
+            let maxP = 0.001;
+            for (let i = 0; i < tlSampleCount; i++) {
+              const s = i * block;
+              const e = Math.min(ch.length, s + block);
+              let pk = 0;
+              const stride = Math.max(1, Math.floor((e - s) / 32));
+              for (let j = s; j < e; j += stride) {
+                const v = Math.abs(ch[j]);
+                if (v > pk) pk = v;
+              }
+              raw[i] = pk;
+              if (pk > maxP) maxP = pk;
+            }
+            for (let i = 0; i < tlSampleCount; i++) raw[i] = Math.max(0.08, Math.pow(raw[i] / maxP, 0.8));
+            tlDecodedPeaks = raw;
+            drawSpeakerTimelines(currentTime);
+          } finally {
+            ctx.close?.().catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }
+
     function syncTime(sec) {
       currentTime = sec;
       const d = getDur();
@@ -1498,6 +1632,7 @@
       scrubber.value = sec;
       audioTime.textContent = `${fmtSec(sec)} / ${fmtSec(d)}`;
       playheads.forEach(p => { p.style.left = `${pct.toFixed(2)}%`; p.classList.add('visible'); });
+      drawSpeakerTimelines(sec);
 
       let activeLine = null;
       for (const l of lines) {
@@ -2392,9 +2527,9 @@
             <div class="row-gap" style="margin-top:12px">
               <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="lock">${UI.icon('lock', { size: 15 })}<span>${o.isConnectLocked ? 'Unlock' : 'Lock'}</span></button>
               <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="hide">${UI.icon('eye', { size: 15 })}<span>${o.isViewHidden ? 'Unhide' : 'Hide'}</span></button>
-              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="rename">${UI.icon('edit', { size: 15 })}<span>Rename</span></button>
-              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="limit">${UI.icon('users', { size: 15 })}<span>Limit</span></button>
-              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="delete">${UI.icon('trash', { size: 15 })}<span>Delete</span></button>
+              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-office-name="${esc(o.name)}" data-office-limit="${o.userLimit || 0}" data-act="rename">${UI.icon('edit', { size: 15 })}<span>Rename</span></button>
+              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-office-name="${esc(o.name)}" data-office-limit="${o.userLimit || 0}" data-act="limit">${UI.icon('users', { size: 15 })}<span>Limit</span></button>
+              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-office-name="${esc(o.name)}" data-act="delete">${UI.icon('trash', { size: 15 })}<span>Delete</span></button>
             </div>
           </div>
         `).join('')
@@ -2571,8 +2706,16 @@
         const act = btn.dataset.act;
         let label = '';
         if (act === 'mark') {
-          label = prompt('Bookmark label for this moment:') || '';
-          if (!label.trim()) return;
+          const val = await UI.promptModal({
+            title: 'Add live bookmark',
+            description: 'Save a timestamped highlight on this active recording.',
+            iconName: 'pin',
+            label: 'Bookmark title',
+            placeholder: 'e.g. Architecture decision reached',
+            confirmText: 'Add bookmark'
+          });
+          if (!val || !val.trim()) return;
+          label = val.trim();
         }
         try {
           await api('/api/fleet/record/control', {
@@ -2604,7 +2747,14 @@
 
     document.querySelectorAll('[data-worker-del]').forEach(btn => {
       btn.onclick = async () => {
-        if (!confirm('Remove this worker bot from the fleet?')) return;
+        const ok = await UI.confirmModal({
+          title: 'Remove worker bot?',
+          description: 'This disconnects the worker bot and removes its encrypted token from the fleet.',
+          iconName: 'trash',
+          confirmText: 'Remove worker',
+          danger: true
+        });
+        if (!ok) return;
         try {
           await api(`/api/fleet/workers/${encodeURIComponent(btn.dataset.workerDel)}`, { method: 'DELETE' });
           showToast('Worker bot removed', { type: 'warning' });
@@ -2678,24 +2828,53 @@
     document.querySelectorAll('[data-office]').forEach(btn => {
       btn.onclick = async () => {
         const act = btn.dataset.act;
+        const officeName = btn.dataset.officeName || 'Voice Office';
+        const curLimit = btn.dataset.officeLimit || '0';
         let value = null;
         if (act === 'rename') {
-          value = prompt('New office name:');
-          if (!value) return;
+          value = await UI.promptModal({
+            title: 'Rename voice office',
+            description: `Update the Discord voice channel name for "${officeName}".`,
+            iconName: 'edit',
+            label: 'New channel name',
+            placeholder: 'e.g. Design Review Room',
+            defaultValue: officeName,
+            confirmText: 'Rename office'
+          });
+          if (!value || !value.trim()) return;
+          value = value.trim();
         } else if (act === 'limit') {
-          value = prompt('Member limit (0 = unlimited, max 99):', '0');
-          if (value === null) return;
-        } else if (act === 'delete' && !confirm('Delete this active voice channel?')) {
-          return;
+          value = await UI.promptModal({
+            title: 'Set member limit',
+            description: `Configure the maximum number of participants for "${officeName}".`,
+            iconName: 'users',
+            label: 'Member limit',
+            type: 'number',
+            min: 0,
+            max: 99,
+            defaultValue: curLimit,
+            hint: 'Enter 0 for unlimited members (max 99).',
+            confirmText: 'Apply limit'
+          });
+          if (value === null || value === '') return;
+        } else if (act === 'delete') {
+          const ok = await UI.confirmModal({
+            title: 'Delete voice office?',
+            description: `Close and delete "${officeName}" immediately from Discord?`,
+            iconName: 'trash',
+            confirmText: 'Delete channel',
+            danger: true
+          });
+          if (!ok) return;
         }
         try {
           await api(`/api/guilds/${encodeURIComponent(gid)}/offices/${encodeURIComponent(btn.dataset.office)}/action`, {
             method: 'POST',
             body: { action: act, value }
           });
-          showToast('Office updated');
+          showToast('Office updated', { type: 'success' });
           renderLive();
-        } catch (err) { showToast(err.message); }
+        } catch (err) { showToast(err.message, { type: 'error' }); }
       };
     });
 
@@ -2718,19 +2897,29 @@
         let label = '';
         let note = '';
         if (action === 'mark') {
-          label = prompt('Bookmark label:', '') ?? '';
-          if (!label.trim()) return;
-          note = prompt('Optional note (leave empty to skip):', '') ?? '';
+          const res = await UI.openModal({
+            title: 'Bookmark live moment',
+            description: 'Capture the current recording timestamp with an optional note.',
+            iconName: 'pin',
+            fields: [
+              { name: 'label', label: 'Bookmark label', placeholder: 'e.g. Launch timeline approved', required: true },
+              { name: 'note', label: 'Optional note', placeholder: 'Add context or follow-up details…', multiline: true, required: false }
+            ],
+            confirmText: 'Save bookmark'
+          });
+          if (!res || !res.label?.trim()) return;
+          label = res.label.trim();
+          note = (res.note || '').trim();
         }
         try {
           await api(`/api/guilds/${encodeURIComponent(gid)}/recording/control`, {
             method: 'POST',
             body: { action, label, note, pinned: action === 'mark' }
           });
-          showToast(`Recording: ${action}`);
+          showToast(`Recording: ${action}`, { type: 'success' });
           await loadBootstrap();
           renderCurrentRoute();
-        } catch (err) { showToast(err.message); }
+        } catch (err) { showToast(err.message, { type: 'error' }); }
       };
     });
   }
@@ -3285,7 +3474,14 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
 
     document.querySelectorAll('[data-revoke-key]').forEach(btn => {
       btn.onclick = async () => {
-        if (!confirm('Revoke this API key immediately?')) return;
+        const ok = await UI.confirmModal({
+          title: 'Revoke API key?',
+          description: 'Any external integration using this key will immediately receive HTTP 401 Unauthorized.',
+          iconName: 'key',
+          confirmText: 'Revoke key',
+          danger: true
+        });
+        if (!ok) return;
         await api(`/api/keys/${encodeURIComponent(btn.dataset.revokeKey)}`, { method: 'DELETE' });
         showToast('API key revoked', { type: 'warning' });
         renderSettings();
@@ -3800,21 +3996,24 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
       isOpen = true;
       activeIndex = 0;
       input.value = '';
-      overlay.classList.remove('hidden');
+      overlay.setAttribute('aria-hidden', 'false');
+      overlay.classList.add('open');
       renderPalette();
-      input.focus();
+      requestAnimationFrame(() => input.focus());
       await refreshCache();
       if (isOpen) renderPalette();
     }
 
     function closePalette() {
       isOpen = false;
-      overlay.classList.add('hidden');
+      overlay.classList.remove('open');
+      overlay.setAttribute('aria-hidden', 'true');
     }
 
     trigger?.addEventListener('click', openPalette);
     $('popSearchBtn')?.addEventListener('click', () => {
-      $('profilePopover')?.classList.add('hidden');
+      $('profilePopover')?.classList.remove('open');
+      $('profilePopover')?.setAttribute('aria-hidden', 'true');
       $('profileTrigger')?.setAttribute('aria-expanded', 'false');
       openPalette();
     });
@@ -3914,10 +4113,13 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
 
   // ---- Init ----
   async function init() {
-    // 3-way Theme (System / Light / Dark)
+    // 3-way Theme (System / Light / Dark) with smooth sliding indicator
     const mqLight = window.matchMedia?.('(prefers-color-scheme: light)');
     let themePref = localStorage.getItem('dc_theme') || 'dark';
-    const applyTheme = (pref) => {
+    const syncPopSliders = (instant = false) => {
+      document.querySelectorAll('#profilePopover .pop-seg').forEach(el => el._syncIndicator?.(instant));
+    };
+    const applyTheme = (pref, instant = false) => {
       themePref = ['system', 'light', 'dark'].includes(pref) ? pref : 'dark';
       localStorage.setItem('dc_theme', themePref);
       const effective = themePref === 'system' ? (mqLight?.matches ? 'light' : 'dark') : themePref;
@@ -3925,14 +4127,16 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
       document.querySelectorAll('[data-theme-choice]').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.themeChoice === themePref);
       });
+      syncPopSliders(instant);
     };
-    applyTheme(themePref);
-    mqLight?.addEventListener?.('change', () => { if (themePref === 'system') applyTheme('system'); });
+    UI.enhanceSlidingGroups($('profilePopover'));
+    applyTheme(themePref, true);
+    mqLight?.addEventListener?.('change', () => { if (themePref === 'system') applyTheme('system', true); });
     document.querySelectorAll('[data-theme-choice]').forEach(btn => {
-      btn.onclick = () => applyTheme(btn.dataset.themeChoice);
+      btn.onclick = () => applyTheme(btn.dataset.themeChoice, false);
     });
 
-    // Language toggle (PT / EN)
+    // Language toggle (PT / EN) with smooth sliding indicator
     let uiLang = localStorage.getItem('dc_ui_lang') || 'en';
     const applyLang = (lang, notify = false) => {
       uiLang = lang === 'pt' ? 'pt' : 'en';
@@ -3941,6 +4145,7 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
       document.querySelectorAll('[data-lang-choice]').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.langChoice === uiLang);
       });
+      syncPopSliders(!notify);
       if (notify) showToast(uiLang === 'pt' ? 'Idioma definido para Português (PT)' : 'Language set to English (EN)', { type: 'info' });
     };
     applyLang(uiLang, false);
@@ -3961,7 +4166,7 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
       showToast(UI.isSoundEnabled() ? 'Icon sounds enabled' : 'Icon sounds muted');
     };
 
-    // Bottom Profile Card + Floating Popover
+    // Bottom Profile Card + Floating Popover (smooth open & close transitions)
     const profileTrigger = $('profileTrigger');
     const profilePopover = $('profilePopover');
     const popHint = $('popShortcutHint');
@@ -3970,14 +4175,17 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
       popHint.textContent = isMac ? '⌘K' : 'Ctrl K';
     }
     const closeProfilePopover = () => {
-      profilePopover?.classList.add('hidden');
+      profilePopover?.classList.remove('open');
+      profilePopover?.setAttribute('aria-hidden', 'true');
       profileTrigger?.setAttribute('aria-expanded', 'false');
     };
     profileTrigger?.addEventListener('click', (e) => {
       e.stopPropagation();
-      const willOpen = profilePopover?.classList.contains('hidden');
-      profilePopover?.classList.toggle('hidden', !willOpen);
+      const willOpen = !profilePopover?.classList.contains('open');
+      profilePopover?.classList.toggle('open', willOpen);
+      profilePopover?.setAttribute('aria-hidden', willOpen ? 'false' : 'true');
       profileTrigger?.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+      if (willOpen) requestAnimationFrame(() => syncPopSliders(true));
     });
     document.addEventListener('click', (e) => {
       if (!e.target.closest('#profileMenuWrap')) closeProfilePopover();

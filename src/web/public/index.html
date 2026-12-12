@@ -113,7 +113,7 @@
 
         <div class="profile-menu-wrap" id="profileMenuWrap">
           <!-- Floating Profile Popover (replicated sleek dark card) -->
-          <div id="profilePopover" class="profile-popover hidden" role="menu" aria-label="Account and preferences">
+          <div id="profilePopover" class="profile-popover" role="menu" aria-label="Account and preferences" aria-hidden="true">
             <div class="profile-pop-head">
               <div class="profile-avatar-wrap lg" id="popAvatarWrap">
                 <div class="user-avatar lg">A</div>
@@ -237,7 +237,7 @@
   <ol id="toaster" class="toaster" aria-live="polite" aria-label="Notifications"></ol>
 
   <!-- Command K Palette -->
-  <div id="cmdkOverlay" class="cmdk-overlay hidden" role="dialog" aria-modal="true" aria-label="Command Palette">
+  <div id="cmdkOverlay" class="cmdk-overlay" role="dialog" aria-modal="true" aria-label="Command Palette" aria-hidden="true">
     <div class="cmdk-dialog">
       <div class="cmdk-input-row">
         <span class="cmdk-search-icon" data-bonus-icon="search" data-bonus-size="16"></span>
@@ -251,6 +251,11 @@
         <span><kbd class="cmdk-kbd">Esc</kbd> Close</span>
       </div>
     </div>
+  </div>
+
+  <!-- shadcn Dialog Modal (Prompt / Confirm) -->
+  <div id="appModalOverlay" class="modal-overlay" role="dialog" aria-modal="true" aria-hidden="true">
+    <div class="modal-dialog" id="appModalDialog"></div>
   </div>
 
   <script src="/jiggicons-bonus.js"></script>

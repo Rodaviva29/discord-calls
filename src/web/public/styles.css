@@ -465,24 +465,32 @@ body {
   position: absolute;
   left: 0;
   bottom: calc(100% + 10px);
-  width: 268px;
+  width: 274px;
   background: var(--surface);
   border: 1px solid var(--hairline-strong);
   border-radius: 16px;
-  padding: 14px;
+  padding: 15px;
   box-shadow: 0 20px 50px -12px rgba(0, 0, 0, 0.7), var(--btn-highlight);
   z-index: 80;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  animation: popUpIn 170ms var(--ease) both;
+  gap: 13px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(8px) scale(0.96);
+  transform-origin: bottom left;
+  transition: opacity 180ms var(--ease), transform 200ms var(--ease), visibility 0s linear 200ms;
+}
+.profile-popover.open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+  transition: opacity 180ms var(--ease), transform 220ms var(--ease), visibility 0s linear 0s;
 }
 [data-theme="light"] .profile-popover {
   box-shadow: 0 18px 42px -12px rgba(0, 0, 0, 0.18), 0 0 0 1px rgba(17, 17, 19, 0.05);
-}
-@keyframes popUpIn {
-  from { opacity: 0; transform: translateY(6px) scale(0.97); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
 }
 .profile-pop-head {
   display: flex;
@@ -535,13 +543,15 @@ body {
 .profile-pop-rows {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
+  padding: 2px 0;
 }
 .profile-pop-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
+  min-height: 32px;
 }
 .profile-pop-label {
   font-size: 13px;
@@ -549,6 +559,7 @@ body {
   color: var(--text-secondary);
 }
 .pop-seg {
+  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 2px;
@@ -557,13 +568,28 @@ body {
   background: var(--bg);
   border: 1px solid var(--hairline);
 }
+.pop-seg-indicator {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  border-radius: 7px;
+  background: var(--raised);
+  border: 1px solid var(--hairline-strong);
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  transition: transform 240ms var(--ease), width 240ms var(--ease), opacity 160ms var(--ease);
+}
 .pop-seg-btn {
+  position: relative;
+  z-index: 1;
   height: 26px;
   min-width: 30px;
-  padding: 0 7px;
+  padding: 0 8px;
   border-radius: 7px;
   border: 1px solid transparent;
-  background: transparent;
+  background: transparent !important;
   color: var(--text-muted);
   display: inline-flex;
   align-items: center;
@@ -571,13 +597,11 @@ body {
   cursor: pointer;
   font-size: 11.5px;
   font-weight: 600;
-  transition: background-color 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
+  transition: color 180ms var(--ease);
 }
 .pop-seg-btn:hover { color: var(--text-primary); }
 .pop-seg-btn.active {
-  background: var(--raised);
   color: var(--text-primary);
-  border-color: var(--hairline-strong);
 }
 .ios-switch {
   width: 40px;
@@ -917,7 +941,7 @@ body {
   to { transform: scaleX(0); }
 }
 
-/* Command K Palette */
+/* Command K Palette — smooth open & close */
 .cmdk-overlay {
   position: fixed;
   inset: 0;
@@ -928,14 +952,19 @@ body {
   align-items: flex-start;
   justify-content: center;
   padding: min(14vh, 110px) 16px 24px;
-  animation: cmdkFade 160ms var(--ease);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 180ms var(--ease), visibility 0s linear 180ms;
+}
+.cmdk-overlay.open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity 180ms var(--ease), visibility 0s linear 0s;
 }
 [data-theme="light"] .cmdk-overlay {
   background: rgba(17, 17, 19, 0.28);
-}
-@keyframes cmdkFade {
-  from { opacity: 0; }
-  to { opacity: 1; }
 }
 .cmdk-dialog {
   width: 100%;
@@ -947,11 +976,133 @@ body {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  animation: cmdkPop 200ms var(--ease);
+  transform: translateY(-10px) scale(0.96);
+  opacity: 0;
+  transition: transform 200ms var(--ease), opacity 180ms var(--ease);
 }
-@keyframes cmdkPop {
-  from { opacity: 0; transform: translateY(-8px) scale(0.97); }
-  to { opacity: 1; transform: translateY(0) scale(1); }
+.cmdk-overlay.open .cmdk-dialog {
+  transform: translateY(0) scale(1);
+  opacity: 1;
+}
+
+/* shadcn Dialog Modal (Prompt / Confirm — replaces browser alert/prompt/confirm) */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 115;
+  background: rgba(8, 8, 10, 0.64);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity 180ms var(--ease), visibility 0s linear 180ms;
+}
+.modal-overlay.open {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity 180ms var(--ease), visibility 0s linear 0s;
+}
+[data-theme="light"] .modal-overlay {
+  background: rgba(17, 17, 19, 0.28);
+}
+.modal-dialog {
+  width: 100%;
+  max-width: 430px;
+  background: var(--surface);
+  border: 1px solid var(--hairline-strong);
+  border-radius: 16px;
+  padding: 22px;
+  box-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.7), var(--btn-highlight);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  transform: translateY(10px) scale(0.96);
+  opacity: 0;
+  transition: transform 200ms var(--ease), opacity 180ms var(--ease);
+}
+.modal-overlay.open .modal-dialog {
+  transform: translateY(0) scale(1);
+  opacity: 1;
+}
+.modal-head {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.modal-title {
+  font-family: var(--font-display);
+  font-size: 18px;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.modal-desc {
+  font-size: 13px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+.btn-danger {
+  background: var(--status-live);
+  color: #ffffff;
+  border: 1px solid transparent;
+}
+.btn-danger:hover { opacity: 0.9; }
+
+/* Animated Bonus Jiggicons (Trash lid pop & tilt, Settings spin, Edit wiggle, etc.) */
+.jigg-trash-lid {
+  transform-box: fill-box;
+  transform-origin: 85% 90%;
+  transition: transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.jigg-trash-body {
+  transform-box: fill-box;
+  transform-origin: 50% 80%;
+  transition: transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+button:hover .jigg-trash-lid,
+.btn:hover .jigg-trash-lid {
+  transform: translateY(-2.4px) rotate(18deg);
+}
+button:hover .jigg-trash-body,
+.btn:hover .jigg-trash-body {
+  transform: translateY(0.6px) rotate(-3deg);
+}
+.jigg-bonus-settings {
+  transition: transform 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+button:hover .jigg-bonus-settings,
+.nav-item:hover .jigg-bonus-settings {
+  transform: rotate(45deg);
+}
+.jigg-bonus-edit {
+  transition: transform 220ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+button:hover .jigg-bonus-edit {
+  transform: rotate(-10deg) translateY(-1px);
+}
+.jigg-bonus-arrow-sync {
+  transition: transform 340ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+button:hover .jigg-bonus-arrow-sync {
+  transform: rotate(150deg);
+}
+.jigg-bonus-sign-out {
+  transition: transform 200ms var(--ease);
+}
+button:hover .jigg-bonus-sign-out {
+  transform: translateX(2px);
 }
 .cmdk-input-row {
   display: flex;
@@ -1132,6 +1283,23 @@ body {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(-6px) scale(0.97);
+  transform-origin: top center;
+  transition: opacity 160ms var(--ease), transform 180ms var(--ease), visibility 0s linear 180ms;
+}
+.cmultiselect.open .cmultiselect-menu {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+  transition: opacity 160ms var(--ease), transform 180ms var(--ease), visibility 0s linear 0s;
+}
+.cmultiselect.open .cselect-chevron {
+  transform: rotate(180deg);
+  color: var(--text-primary);
 }
 .cmultiselect-opts {
   max-height: 220px;
@@ -1773,10 +1941,11 @@ h3 { font-size: 13px; font-weight: 500; color: var(--text-secondary); margin-bot
   font-size: 12px;
   color: var(--text-muted);
 }
-.tl-row { display: grid; grid-template-columns: 136px 1fr; gap: 8px; align-items: center; margin-bottom: 8px; }
+.tl-row { display: grid; grid-template-columns: 136px 1fr; gap: 10px; align-items: center; margin-bottom: 10px; }
 .tl-label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tl-track { position: relative; height: 20px; background: var(--raised); border-radius: 4px; overflow: hidden; cursor: ew-resize; user-select: none; touch-action: none; }
+.tl-track { position: relative; height: 36px; background: var(--bg); border: 1px solid var(--hairline); border-radius: 7px; overflow: hidden; cursor: ew-resize; user-select: none; touch-action: none; }
 .tl-track.dragging { cursor: grabbing; }
+.tl-wave-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; z-index: 1; }
 .tl-seg { position: absolute; top: 3px; bottom: 3px; border-radius: 2px; }
 .marker-pin { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--text-primary); opacity: 0.45; pointer-events: none; z-index: 3; }
 .playhead { position: absolute; top: 0; bottom: 0; left: 0%; width: 2px; background: var(--accent); z-index: 4; pointer-events: none; opacity: 0; }
@@ -2103,6 +2272,19 @@ button:hover > .ui-icon,
   flex-direction: column;
   gap: 2px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translateY(-6px) scale(0.97);
+  transform-origin: top center;
+  transition: opacity 160ms var(--ease), transform 180ms var(--ease), visibility 0s linear 180ms;
+}
+.cselect.open .cselect-menu {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: translateY(0) scale(1);
+  transition: opacity 160ms var(--ease), transform 180ms var(--ease), visibility 0s linear 0s;
 }
 .cselect-option {
   width: 100%;

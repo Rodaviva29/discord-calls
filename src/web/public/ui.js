@@ -64,7 +64,7 @@
     const bonusMap = window.JIGGICONS_BONUS || {};
     if (bonusMap[bonusKey]) {
       const opticalSize = size + 2;
-      return `<svg class="ui-icon jigg-bonus" width="${opticalSize}" height="${opticalSize}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${bonusMap[bonusKey]}</svg>`;
+      return `<svg class="ui-icon jigg-bonus jigg-bonus-${bonusKey}" width="${opticalSize}" height="${opticalSize}" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">${bonusMap[bonusKey]}</svg>`;
     }
     const paths = UTILITY_SVGS[name] || UTILITY_SVGS.fileText;
     return `<svg class="ui-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
@@ -166,7 +166,7 @@
     trigger.append(labelSpan, chev);
 
     const menu = document.createElement('div');
-    menu.className = 'cselect-menu hidden';
+    menu.className = 'cselect-menu';
     menu.setAttribute('role', 'listbox');
 
     wrap.append(trigger, menu);
@@ -207,7 +207,6 @@
     function open() {
       closeOpenDropdown();
       buildMenu();
-      menu.classList.remove('hidden');
       wrap.classList.add('open');
       trigger.setAttribute('aria-expanded', 'true');
       activeDropdownClose = close;
@@ -216,7 +215,6 @@
     }
 
     function close() {
-      menu.classList.add('hidden');
       wrap.classList.remove('open');
       trigger.setAttribute('aria-expanded', 'false');
       if (activeDropdownClose === close) activeDropdownClose = null;
@@ -295,10 +293,11 @@
   function enhanceSlidingGroups(root = document) {
     root.querySelectorAll('.segmented').forEach(el => attachSlider(el, '.filter-btn', 'seg-indicator'));
     root.querySelectorAll('.subtabs').forEach(el => attachSlider(el, '.subtab', 'subtab-indicator'));
+    root.querySelectorAll('.pop-seg').forEach(el => attachSlider(el, '.pop-seg-btn', 'pop-seg-indicator'));
   }
 
   window.addEventListener('resize', () => {
-    document.querySelectorAll('.segmented, .subtabs').forEach(el => el._syncIndicator?.(true));
+    document.querySelectorAll('.segmented, .subtabs, .pop-seg').forEach(el => el._syncIndicator?.(true));
   });
 
   // ---- Interactive Monochrome Call Knowledge Graph ----
@@ -1021,7 +1020,7 @@
     trigger.setAttribute('aria-expanded', 'false');
 
     const menu = document.createElement('div');
-    menu.className = 'cmultiselect-menu hidden';
+    menu.className = 'cmultiselect-menu';
     menu.setAttribute('role', 'listbox');
     menu.setAttribute('aria-multiselectable', 'true');
 
@@ -1093,7 +1092,6 @@
     function closeMenu() {
       isOpen = false;
       wrap.classList.remove('open');
-      menu.classList.add('hidden');
       trigger.setAttribute('aria-expanded', 'false');
     }
 
@@ -1106,7 +1104,6 @@
         if (closeActiveMulti) closeActiveMulti();
         isOpen = true;
         wrap.classList.add('open');
-        menu.classList.remove('hidden');
         trigger.setAttribute('aria-expanded', 'true');
         closeActiveMulti = closeMenu;
       }
@@ -1146,6 +1143,114 @@
 
   window.addEventListener('resize', () => syncNavSlider(true));
 
+  // ---- shadcn Dialog Modals (Prompt / Confirm — replaces browser alert/prompt/confirm) ----
+  let activeModalClose = null;
+
+  function openModal({ title, description = '', iconName = '', fields = [], confirmText = 'Confirm', cancelText = 'Cancel', danger = false }) {
+    const overlay = document.getElementById('appModalOverlay');
+    const dialog = document.getElementById('appModalDialog');
+    if (!overlay || !dialog) return Promise.resolve(null);
+
+    if (activeModalClose) activeModalClose(null);
+
+    return new Promise((resolve) => {
+      const fieldsHtml = fields.map((f, idx) => `
+        <div class="form-group">
+          ${f.label ? `<label class="field-label" for="modalField_${idx}">${esc(f.label)}</label>` : ''}
+          ${f.multiline
+            ? `<textarea id="modalField_${idx}" name="${esc(f.name)}" class="textarea" placeholder="${esc(f.placeholder || '')}">${esc(f.value ?? '')}</textarea>`
+            : `<input id="modalField_${idx}" name="${esc(f.name)}" type="${esc(f.type || 'text')}" class="input ${f.mono ? 'mono' : ''}" value="${esc(f.value ?? '')}" placeholder="${esc(f.placeholder || '')}" ${f.min !== undefined ? `min="${f.min}"` : ''} ${f.max !== undefined ? `max="${f.max}"` : ''} ${f.required ? 'required' : ''} />`}
+          ${f.hint ? `<span class="muted" style="font-size:11.5px">${esc(f.hint)}</span>` : ''}
+        </div>
+      `).join('');
+
+      dialog.innerHTML = `
+        <div class="modal-head">
+          <div class="modal-title">${iconName ? icon(iconName, { size: 19 }) : ''}<span>${esc(title)}</span></div>
+          ${description ? `<div class="modal-desc">${esc(description)}</div>` : ''}
+        </div>
+        <form id="appModalForm" class="stack" style="gap:12px">
+          ${fieldsHtml}
+          <div class="modal-actions">
+            <button type="button" class="btn btn-secondary" id="appModalCancel">${esc(cancelText)}</button>
+            <button type="submit" class="btn ${danger ? 'btn-danger' : 'btn-primary'}" id="appModalConfirm">${esc(confirmText)}</button>
+          </div>
+        </form>
+      `;
+
+      let settled = false;
+      const close = (result) => {
+        if (settled) return;
+        settled = true;
+        activeModalClose = null;
+        overlay.classList.remove('open');
+        overlay.setAttribute('aria-hidden', 'true');
+        document.removeEventListener('keydown', onKey);
+        overlay.removeEventListener('click', onBackdrop);
+        resolve(result);
+      };
+
+      const onKey = (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          close(null);
+        }
+      };
+      const onBackdrop = (e) => {
+        if (e.target === overlay) close(null);
+      };
+
+      activeModalClose = close;
+      document.addEventListener('keydown', onKey);
+      overlay.addEventListener('click', onBackdrop);
+      dialog.querySelector('#appModalCancel').onclick = () => close(null);
+      dialog.querySelector('#appModalForm').onsubmit = (e) => {
+        e.preventDefault();
+        if (fields.length === 0) return close(true);
+        const out = {};
+        fields.forEach((f, idx) => {
+          out[f.name] = dialog.querySelector(`#modalField_${idx}`)?.value ?? '';
+        });
+        close(out);
+      };
+
+      overlay.setAttribute('aria-hidden', 'false');
+      requestAnimationFrame(() => {
+        overlay.classList.add('open');
+        const firstInput = dialog.querySelector('input, textarea');
+        if (firstInput) {
+          firstInput.focus();
+          firstInput.select?.();
+        } else {
+          dialog.querySelector('#appModalConfirm')?.focus();
+        }
+      });
+    });
+  }
+
+  async function promptModal({ title, description = '', iconName = 'edit', label = '', placeholder = '', defaultValue = '', type = 'text', min, max, hint = '', required = true, confirmText = 'Save' }) {
+    const res = await openModal({
+      title,
+      description,
+      iconName,
+      fields: [{ name: 'value', label, placeholder, value: defaultValue, type, min, max, hint, required }],
+      confirmText
+    });
+    return res ? res.value : null;
+  }
+
+  async function confirmModal({ title, description = '', iconName = 'warning', confirmText = 'Confirm', danger = true }) {
+    const res = await openModal({
+      title,
+      description,
+      iconName,
+      fields: [],
+      confirmText,
+      danger
+    });
+    return Boolean(res);
+  }
+
   window.DCUI = {
     icon,
     esc,
@@ -1158,6 +1263,9 @@
     mountKnowledgeGraph,
     mountAsciiFooter,
     toast,
+    openModal,
+    promptModal,
+    confirmModal,
     syncNavSlider,
     isSoundEnabled,
     setSoundEnabled
