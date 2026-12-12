@@ -259,7 +259,7 @@
     let hoveredNodeId = null;
 
     // Clean 4-column structured knowledge graph layout (Speakers -> Calls -> Topics -> Decisions & Bookmarks)
-    // Guarantees zero overlapping labels while still supporting drag-to-reposition on every node.
+    // Modern card-style pill nodes on a dot-grid canvas with zoom + drag — zero label overlap.
     const byType = new Map();
     for (const n of rawNodes) {
       if (!byType.has(n.type)) byType.set(n.type, []);
@@ -273,27 +273,34 @@
       { key: 'outcomes', title: 'Decisions & Bookmarks', nodes: [...(byType.get('decision') || []), ...(byType.get('bookmark') || [])] }
     ].filter(col => col.nodes.length > 0);
 
+    const cardW = 178;
+    const cardH = 38;
+    const colGap = 54;
+    const rowGap = 20;
+    const padX = 28;
+    const topPad = 56;
+    const bottomPad = 28;
+
     const maxColCount = Math.max(1, ...columns.map(c => c.nodes.length));
-    const width = Math.max(compact ? 740 : 860, columns.length * 215);
-    const height = Math.max(compact ? 360 : 440, maxColCount * 76 + 70);
+    const width = Math.max(compact ? 760 : 900, columns.length * cardW + Math.max(0, columns.length - 1) * colGap + padX * 2);
+    const height = Math.max(compact ? 380 : 440, maxColCount * (cardH + rowGap) + topPad + bottomPad);
 
     const pos = new Map();
-    const padX = 110;
-    const usableW = Math.max(1, width - padX * 2);
+    const usableW = width - padX * 2 - cardW;
     const colXs = columns.map((_, idx) =>
-      columns.length === 1 ? width / 2 : padX + (idx / (columns.length - 1)) * usableW
+      columns.length === 1
+        ? width / 2
+        : padX + cardW / 2 + (idx / (columns.length - 1)) * usableW
     );
 
+    const colIndexByNode = new Map();
     columns.forEach((col, colIdx) => {
       const x = colXs[colIdx];
-      const topPad = 56;
-      const bottomPad = 42;
-      const usableH = Math.max(1, height - topPad - bottomPad);
+      const totalStackH = col.nodes.length * cardH + Math.max(0, col.nodes.length - 1) * rowGap;
+      const startY = topPad + Math.max(0, (height - topPad - bottomPad - totalStackH) / 2) + cardH / 2;
       col.nodes.forEach((node, rowIdx) => {
-        const y = col.nodes.length === 1
-          ? topPad + usableH / 2
-          : topPad + (rowIdx / (col.nodes.length - 1)) * usableH;
-        pos.set(node.id, { x, y });
+        pos.set(node.id, { x, y: startY + rowIdx * (cardH + rowGap) });
+        colIndexByNode.set(node.id, colIdx);
       });
     });
 
@@ -304,13 +311,23 @@
       adj.get(e.target)?.add(e.source);
     }
 
+    let zoom = 1;
+    let panX = 0;
+    let panY = 0;
+
     container.innerHTML = `
       <div class="kg-toolbar">
         <div class="tag-row" data-kg-filters>
           <button type="button" class="filter-btn active" data-kg-type="all">All (${rawNodes.length})</button>
           ${availableTypes.map(t => `<button type="button" class="filter-btn" data-kg-type="${t}"><span class="kg-shape-dot shape-${typeMeta[t].shape}"></span>${typeMeta[t].label} (${byType.get(t).length})</button>`).join('')}
         </div>
-        <span class="muted mono" style="font-size:11px">Drag nodes · Click to inspect</span>
+        <div class="row-gap">
+          <div class="segmented">
+            <button type="button" class="filter-btn mono" data-kg-zoom="out" title="Zoom out">−</button>
+            <button type="button" class="filter-btn mono" data-kg-zoom="reset" title="Reset view">100%</button>
+            <button type="button" class="filter-btn mono" data-kg-zoom="in" title="Zoom in">+</button>
+          </div>
+        </div>
       </div>
       <div class="kg-layout">
         <div class="kg-stage">
@@ -322,69 +339,84 @@
 
     const svgEl = container.querySelector('[data-kg-svg]');
     const inspectorEl = container.querySelector('[data-kg-inspector]');
+    const zoomResetBtn = container.querySelector('[data-kg-zoom="reset"]');
 
-    function renderNodeShape(node, r, isSelected, isFocus) {
-      const stroke = isSelected ? 'var(--btn-primary-fg)' : 'var(--text-primary)';
-      const fill = isSelected ? 'var(--btn-primary-bg)' : isFocus ? 'var(--raised)' : 'var(--surface)';
-      const sw = isSelected ? 2 : 1.5;
-      if (node.type === 'call') {
-        return `<rect x="${-r - 3}" y="${-r + 2}" width="${(r + 3) * 2}" height="${(r - 2) * 2}" rx="5" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`;
+    function renderGlyph(type, strokeColor) {
+      if (type === 'call') {
+        return `<rect x="-5" y="-4" width="10" height="8" rx="2" fill="none" stroke="${strokeColor}" stroke-width="1.5"/>`;
       }
-      if (node.type === 'decision') {
-        return `<polygon points="0,${-r - 2} ${r + 2},0 0,${r + 2} ${-r - 2},0" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`;
+      if (type === 'speaker') {
+        return `<circle r="4.5" fill="none" stroke="${strokeColor}" stroke-width="1.5"/>`;
       }
-      if (node.type === 'topic') {
-        return `<rect x="${-r - 4}" y="${-r + 3}" width="${(r + 4) * 2}" height="${(r - 3) * 2}" rx="${r}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`;
+      if (type === 'topic') {
+        return `<rect x="-5.5" y="-3" width="11" height="6" rx="3" fill="none" stroke="${strokeColor}" stroke-width="1.5"/>`;
       }
-      if (node.type === 'bookmark') {
-        return `<rect x="${-r}" y="${-r}" width="${r * 2}" height="${r * 2}" rx="2.5" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`;
+      if (type === 'decision') {
+        return `<polygon points="0,-5 5,0 0,5 -5,0" fill="none" stroke="${strokeColor}" stroke-width="1.5"/>`;
       }
-      return `<circle r="${r}" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`;
+      return `<path d="M-3.5,-4.5 H3.5 V4.5 L0,2.2 L-3.5,4.5 Z" fill="none" stroke="${strokeColor}" stroke-width="1.4" stroke-linejoin="round"/>`;
     }
 
     function renderSvg() {
       const visibleSet = new Set(
         rawNodes.filter(n => activeFilter === 'all' || n.type === activeFilter).map(n => n.id)
       );
-      // Keep direct neighbors dimly visible when filtering so edges still tell a story
       const focusId = hoveredNodeId || selectedNodeId;
       const focusNeighbors = focusId ? (adj.get(focusId) || new Set()) : new Set();
 
       const colHeadersHtml = columns.map((col, idx) =>
-        `<text x="${colXs[idx].toFixed(1)}" y="22" text-anchor="middle" fill="var(--text-muted)" font-size="11" font-weight="500">${esc(col.title)}</text>`
+        `<text x="${colXs[idx].toFixed(1)}" y="26" text-anchor="middle" fill="var(--text-muted)" font-size="11.5" font-weight="500" font-family="Inter, sans-serif">${esc(col.title)}</text>`
       ).join('');
 
       const edgesHtml = rawEdges.map(e => {
         const a = pos.get(e.source);
         const b = pos.get(e.target);
         if (!a || !b) return '';
+        const leftNode = a.x <= b.x ? a : b;
+        const rightNode = a.x <= b.x ? b : a;
+        const sameCol = Math.abs(rightNode.x - leftNode.x) < cardW * 0.6;
+        const x1 = sameCol ? leftNode.x : leftNode.x + cardW / 2;
+        const y1 = leftNode.y;
+        const x2 = sameCol ? rightNode.x : rightNode.x - cardW / 2;
+        const y2 = rightNode.y;
+
         const bothVisible = visibleSet.has(e.source) && visibleSet.has(e.target);
         const isConnected = focusId && (e.source === focusId || e.target === focusId);
-        const opacity = isConnected ? 0.85 : bothVisible ? 0.2 : 0.04;
-        const dash = e.relation === 'bookmarked' || e.relation === 'marked' ? 'stroke-dasharray="3 3"' : '';
-        const dx = (b.x - a.x) * 0.45;
-        const d = `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} C ${(a.x + dx).toFixed(1)} ${a.y.toFixed(1)}, ${(b.x - dx).toFixed(1)} ${b.y.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
-        return `<path d="${d}" fill="none" stroke="var(--text-primary)" stroke-opacity="${opacity}" stroke-width="${isConnected ? 1.6 : 1}" ${dash} />`;
+        const opacity = isConnected ? 0.88 : bothVisible ? 0.22 : 0.04;
+        const dash = e.relation === 'bookmarked' || e.relation === 'marked' ? 'stroke-dasharray="4 3"' : '';
+        const dx = sameCol ? 42 : Math.max(36, (x2 - x1) * 0.45);
+        const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${(x1 + dx).toFixed(1)} ${y1.toFixed(1)}, ${(x2 - dx).toFixed(1)} ${y2.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+        return `<path d="${d}" fill="none" stroke="var(--text-primary)" stroke-opacity="${opacity}" stroke-width="${isConnected ? 1.8 : 1.1}" ${dash} />`;
       }).join('');
 
       const nodesHtml = rawNodes.map(n => {
         const p = pos.get(n.id);
-        const meta = typeMeta[n.type] || typeMeta.topic;
-        const r = Math.min(16, meta.radius + Math.min(3, Math.floor((n.weight || 1) / 2)));
         const isSelected = n.id === selectedNodeId;
+        const isHovered = n.id === hoveredNodeId;
         const isNeighbor = focusId ? (n.id === focusId || focusNeighbors.has(n.id)) : true;
         const inFilter = visibleSet.has(n.id);
-        const opacity = !inFilter ? 0.14 : (focusId && !isNeighbor ? 0.35 : 1);
-        const shortLabel = n.label.length > 24 ? `${n.label.slice(0, 22)}…` : n.label;
+        const opacity = !inFilter ? 0.14 : (focusId && !isNeighbor ? 0.34 : 1);
+        const deg = (adj.get(n.id) || new Set()).size;
+        const shortLabel = n.label.length > 18 ? `${n.label.slice(0, 16)}…` : n.label;
+
+        const fill = isSelected ? 'var(--btn-primary-bg)' : isHovered ? 'var(--raised)' : 'var(--surface)';
+        const stroke = isSelected ? 'var(--btn-primary-bg)' : (isHovered || (focusId && isNeighbor)) ? 'var(--hairline-strong)' : 'var(--hairline)';
+        const fg = isSelected ? 'var(--btn-primary-fg)' : 'var(--text-primary)';
+        const mutedFg = isSelected ? 'var(--btn-primary-fg)' : 'var(--text-muted)';
+
         return `
           <g class="kg-node" data-node-id="${esc(n.id)}" transform="translate(${p.x.toFixed(1)},${p.y.toFixed(1)})" style="opacity:${opacity};cursor:grab">
-            ${renderNodeShape(n, r, isSelected, isNeighbor)}
-            <text y="${r + 15}" text-anchor="middle" fill="var(--text-primary)" font-size="11.5" font-weight="${isSelected ? 500 : 400}">${esc(shortLabel)}</text>
+            <rect x="${-cardW / 2}" y="${-cardH / 2}" width="${cardW}" height="${cardH}" rx="10" fill="${fill}" stroke="${stroke}" stroke-width="${isSelected ? 1.6 : 1.1}" />
+            <g transform="translate(${-cardW / 2 + 18}, 0)">${renderGlyph(n.type, fg)}</g>
+            <text x="${-cardW / 2 + 32}" y="4" fill="${fg}" font-size="12" font-weight="${isSelected ? 600 : 500}" font-family="Inter, sans-serif">${esc(shortLabel)}</text>
+            <text x="${cardW / 2 - 12}" y="4" text-anchor="end" fill="${mutedFg}" fill-opacity="0.8" font-size="10.5" font-family="JetBrains Mono, monospace">${deg}</text>
           </g>
         `;
       }).join('');
 
-      svgEl.innerHTML = `<g class="kg-headers">${colHeadersHtml}</g><g class="kg-edges">${edgesHtml}</g><g class="kg-nodes">${nodesHtml}</g>`;
+      const transform = `translate(${panX.toFixed(1)},${panY.toFixed(1)}) scale(${zoom.toFixed(3)})`;
+      svgEl.innerHTML = `<g transform="${transform}"><g class="kg-headers">${colHeadersHtml}</g><g class="kg-edges">${edgesHtml}</g><g class="kg-nodes">${nodesHtml}</g></g>`;
+      if (zoomResetBtn) zoomResetBtn.textContent = `${Math.round(zoom * 100)}%`;
     }
 
     function renderInspector() {
@@ -445,10 +477,26 @@
     function svgPoint(e) {
       const rect = svgEl.getBoundingClientRect();
       return {
-        x: ((e.clientX - rect.left) / rect.width) * width,
-        y: ((e.clientY - rect.top) / rect.height) * height
+        x: (((e.clientX - rect.left) / rect.width) * width - panX) / zoom,
+        y: (((e.clientY - rect.top) / rect.height) * height - panY) / zoom
       };
     }
+
+    container.querySelectorAll('[data-kg-zoom]').forEach(btn => {
+      btn.onclick = () => {
+        const act = btn.dataset.kgZoom;
+        if (act === 'in') zoom = Math.min(1.6, zoom + 0.15);
+        else if (act === 'out') zoom = Math.max(0.65, zoom - 0.15);
+        else { zoom = 1; panX = 0; panY = 0; }
+        renderSvg();
+      };
+    });
+
+    svgEl.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      zoom = Math.min(1.6, Math.max(0.65, zoom + (e.deltaY < 0 ? 0.08 : -0.08)));
+      renderSvg();
+    }, { passive: false });
 
     svgEl.onpointerdown = (e) => {
       const g = e.target.closest('.kg-node');

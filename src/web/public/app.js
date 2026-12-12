@@ -184,8 +184,16 @@
     state.status = statusData;
     state.guilds = guildsData.guilds || [];
 
-    $('botStatusDot').classList.toggle('online', statusData.botTag !== 'Offline');
+    const online = statusData.botTag !== 'Offline';
+    $('botStatusDot').classList.toggle('online', online);
+    $('botStatusPulse')?.classList.toggle('online', online);
     $('botMeta').textContent = `${statusData.botTag} · ${statusData.pingMs >= 0 ? `${statusData.pingMs}ms` : 'offline'}`;
+    const livePill = $('liveNavPill');
+    if (livePill) {
+      const activeCount = (statusData.activeRecordings || []).length;
+      livePill.classList.toggle('hidden', activeCount === 0);
+      if (activeCount > 0) livePill.textContent = activeCount > 1 ? `${activeCount} Live` : 'Live';
+    }
 
     const select = $('guildSelect');
     const prev = state.selectedGuildId;
@@ -200,69 +208,134 @@
     UI.enhanceSelect(select);
   }
 
+  // ---- Interactive Floating Tooltip for SVG Graphs ----
+  function bindChartTooltips(root = $('viewRoot')) {
+    const tip = $('chartTooltip');
+    if (!tip || !root) return;
+    root.querySelectorAll('[data-tip-title]').forEach(el => {
+      el.addEventListener('pointerenter', (e) => {
+        tip.innerHTML = `<div class="chart-tooltip-title">${esc(el.dataset.tipTitle)}</div><div class="chart-tooltip-meta">${esc(el.dataset.tipMeta || '')}</div>`;
+        tip.style.left = `${e.clientX}px`;
+        tip.style.top = `${e.clientY}px`;
+        tip.classList.remove('hidden');
+      });
+      el.addEventListener('pointermove', (e) => {
+        tip.style.left = `${e.clientX}px`;
+        tip.style.top = `${e.clientY}px`;
+      });
+      el.addEventListener('pointerleave', () => {
+        tip.classList.add('hidden');
+      });
+    });
+  }
+
+  function smoothPath(pts) {
+    if (pts.length === 0) return '';
+    if (pts.length === 1) return `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
+    let d = `M${pts[0].x.toFixed(1)},${pts[0].y.toFixed(1)}`;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[i];
+      const p1 = pts[i + 1];
+      const cx = ((p0.x + p1.x) / 2).toFixed(1);
+      d += ` C${cx},${p0.y.toFixed(1)} ${cx},${p1.y.toFixed(1)} ${p1.x.toFixed(1)},${p1.y.toFixed(1)}`;
+    }
+    return d;
+  }
+
   // ---- SVG Charts ----
   function renderDailyChartSvg(daily, metric) {
     if (!daily || daily.length === 0) return '<p class="muted">No activity data yet</p>';
     const vals = daily.map(d => Number(d[metric]) || 0);
     const maxVal = Math.max(1, ...vals);
-    const w = 720, h = 220, padL = 8, padR = 8, padT = 16, padB = 26;
+    const unitLabel = { recordings: 'call(s)', durationMin: 'min', offices: 'office(s)', skeletons: 'skeleton(s)' }[metric] || '';
+    const w = 740, h = 232, padL = 36, padR = 12, padT = 18, padB = 30;
     const cw = w - padL - padR, ch = h - padT - padB;
-    const gap = 4;
-    const bw = Math.max(4, (cw - gap * (daily.length - 1)) / daily.length);
+    const gap = 5;
+    const bw = Math.max(5, (cw - gap * (daily.length - 1)) / daily.length);
 
-    const grid = [0, 0.5, 1].map(f => {
+    const gridTicks = [0, 0.5, 1];
+    const grid = gridTicks.map(f => {
       const y = padT + ch * (1 - f);
-      return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${padL + cw}" y2="${y.toFixed(1)}" stroke="var(--hairline)" stroke-width="1" />`;
+      const val = Math.round(maxVal * f);
+      return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${padL + cw}" y2="${y.toFixed(1)}" stroke="var(--hairline)" stroke-width="1" ${f > 0 ? 'stroke-dasharray="3 4"' : ''} />
+              <text x="${padL - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="var(--text-muted)" font-size="10.5" font-family="JetBrains Mono, monospace">${val}</text>`;
     }).join('');
 
     const bars = daily.map((d, i) => {
       const v = Number(d[metric]) || 0;
       const ratio = v / maxVal;
-      const bh = Math.max(v > 0 ? 4 : 1, ratio * ch);
+      const bh = v > 0 ? Math.max(6, ratio * ch) : 2;
       const x = padL + i * (bw + gap);
       const y = padT + ch - bh;
-      const fill = v === 0 ? 'var(--raised)' : ratio > 0.65 ? 'var(--series-1)' : 'var(--series-3)';
-      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${fill}"><title>${d.date}: ${v}</title></rect>`;
+      const fill = v === 0 ? 'var(--raised)' : 'url(#dailyBarGrad)';
+      const op = v === 0 ? 0.65 : (0.55 + ratio * 0.45).toFixed(2);
+      return `<rect class="chart-bar-hit" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${fill}" opacity="${op}" data-tip-title="${esc(d.date)}" data-tip-meta="${v} ${unitLabel} · ${d.recordings} calls · ${d.durationMin}m" />`;
     }).join('');
 
-    const labelIndices = [0, Math.floor(daily.length / 2), daily.length - 1];
+    const labelIndices = [0, Math.floor(daily.length / 3), Math.floor((daily.length * 2) / 3), daily.length - 1];
     const labels = [...new Set(labelIndices)].map(i => {
       const x = padL + i * (bw + gap) + bw / 2;
       const anchor = i === 0 ? 'start' : i === daily.length - 1 ? 'end' : 'middle';
-      return `<text x="${x.toFixed(1)}" y="${h - 6}" text-anchor="${anchor}" fill="var(--text-muted)" font-size="11" font-family="ui-monospace, monospace">${daily[i].date.slice(5)}</text>`;
+      return `<text x="${x.toFixed(1)}" y="${h - 8}" text-anchor="${anchor}" fill="var(--text-muted)" font-size="10.5" font-family="JetBrains Mono, monospace">${daily[i].date.slice(5)}</text>`;
     }).join('');
 
-    return `<svg viewBox="0 0 ${w} ${h}" class="svg-chart">${grid}${bars}${labels}</svg>`;
+    return `<svg viewBox="0 0 ${w} ${h}" class="svg-chart">
+      <defs>
+        <linearGradient id="dailyBarGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="var(--series-1)" stop-opacity="0.95" />
+          <stop offset="100%" stop-color="var(--series-4)" stop-opacity="0.55" />
+        </linearGradient>
+      </defs>
+      ${grid}${bars}${labels}
+    </svg>`;
   }
 
   function renderSentimentChartSvg(trend) {
     if (!trend || trend.length < 2) {
       return '<p class="muted">Record at least 2 calls with AI analysis to plot sentiment trend</p>';
     }
-    const w = 680, h = 180, padX = 16, padT = 16, padB = 26;
-    const cw = w - padX * 2, ch = h - padT - padB;
+    const w = 680, h = 200, padL = 34, padR = 18, padT = 18, padB = 30;
+    const cw = w - padL - padR, ch = h - padT - padB;
     const step = cw / (trend.length - 1);
 
     const grid = [0, 50, 100].map(score => {
       const y = padT + ch * (1 - score / 100);
-      return `<line x1="${padX}" y1="${y.toFixed(1)}" x2="${padX + cw}" y2="${y.toFixed(1)}" stroke="var(--hairline)" stroke-width="1" />`;
+      return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${padL + cw}" y2="${y.toFixed(1)}" stroke="var(--hairline)" stroke-width="1" ${score > 0 ? 'stroke-dasharray="3 4"' : ''} />
+              <text x="${padL - 8}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" fill="var(--text-muted)" font-size="10.5" font-family="JetBrains Mono, monospace">${score}</text>`;
     }).join('');
 
     const pts = trend.map((pt, i) => ({
-      x: padX + i * step,
+      x: padL + i * step,
       y: padT + ch * (1 - Math.min(100, Math.max(0, pt.score)) / 100),
       pt
     }));
 
-    const line = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-    const dots = pts.map(p => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="var(--text-primary)" class="sentiment-dot" data-rec-id="${esc(p.pt.id)}" style="cursor:pointer"><title>${esc(p.pt.title)} (${p.pt.date}): ${p.pt.score}/100 · ${esc(p.pt.tone)}</title></circle>`).join('');
+    const line = smoothPath(pts);
+    const baselineY = (padT + ch).toFixed(1);
+    const area = `${line} L${pts[pts.length - 1].x.toFixed(1)},${baselineY} L${pts[0].x.toFixed(1)},${baselineY} Z`;
+
+    const dots = pts.map(p => `
+      <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="8" fill="var(--text-primary)" fill-opacity="0.08" pointer-events="none" />
+      <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.5" fill="var(--surface)" stroke="var(--text-primary)" stroke-width="2" class="sentiment-dot" data-rec-id="${esc(p.pt.id)}" data-tip-title="${esc(p.pt.title)}" data-tip-meta="${p.pt.date} · ${p.pt.score}/100 · ${esc(p.pt.tone)}" />
+    `).join('');
 
     const xLabels = [0, trend.length - 1].map(i => {
       const p = pts[i];
-      return `<text x="${p.x.toFixed(1)}" y="${h - 6}" text-anchor="${i === 0 ? 'start' : 'end'}" fill="var(--text-muted)" font-size="11" font-family="ui-monospace, monospace">${trend[i].date}</text>`;
+      return `<text x="${p.x.toFixed(1)}" y="${h - 8}" text-anchor="${i === 0 ? 'start' : 'end'}" fill="var(--text-muted)" font-size="10.5" font-family="JetBrains Mono, monospace">${trend[i].date}</text>`;
     }).join('');
 
-    return `<svg viewBox="0 0 ${w} ${h}" class="svg-chart">${grid}<path d="${line}" fill="none" stroke="var(--series-2)" stroke-width="2" stroke-linejoin="round" />${dots}${xLabels}</svg>`;
+    return `<svg viewBox="0 0 ${w} ${h}" class="svg-chart">
+      <defs>
+        <linearGradient id="sentAreaGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="var(--series-1)" stop-opacity="0.22" />
+          <stop offset="100%" stop-color="var(--series-1)" stop-opacity="0" />
+        </linearGradient>
+      </defs>
+      ${grid}
+      <path d="${area}" fill="url(#sentAreaGrad)" />
+      <path d="${line}" fill="none" stroke="var(--series-1)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+      ${dots}${xLabels}
+    </svg>`;
   }
 
   function renderCallActivitySvg(segments, totalSec, markers) {
@@ -282,38 +355,53 @@
     }
 
     const maxVal = Math.max(1, ...buckets);
-    const w = 680, h = 210, padX = 8, padT = 18, padB = 26;
+    const w = 680, h = 216, padX = 12, padT = 22, padB = 28;
     const cw = w - padX * 2, ch = h - padT - padB;
     const gap = 4;
     const bw = Math.max(4, (cw - gap * (bucketsCount - 1)) / bucketsCount);
 
     const grid = [0, 0.5, 1].map(f => {
       const y = padT + ch * (1 - f);
-      return `<line x1="${padX}" y1="${y.toFixed(1)}" x2="${padX + cw}" y2="${y.toFixed(1)}" stroke="var(--hairline)" stroke-width="1" />`;
+      return `<line x1="${padX}" y1="${y.toFixed(1)}" x2="${padX + cw}" y2="${y.toFixed(1)}" stroke="var(--hairline)" stroke-width="1" ${f > 0 ? 'stroke-dasharray="3 4"' : ''} />`;
     }).join('');
 
+    const pts = [];
     const bars = buckets.map((val, i) => {
       const r = val / maxVal;
-      const bh = Math.max(val > 0 ? 3 : 0, r * ch);
+      const bh = Math.max(val > 0 ? 4 : 1, r * ch);
       const x = padX + i * (bw + gap);
       const y = padT + ch - bh;
-      const fill = r > 0.7 ? 'var(--series-1)' : r > 0.35 ? 'var(--series-2)' : 'var(--series-4)';
-      return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="2" fill="${fill}"><title>${fmtSec(i * size)} – ${fmtSec((i + 1) * size)}: ${Math.round(val)}s</title></rect>`;
+      pts.push({ x: x + bw / 2, y });
+      const op = val > 0 ? (0.35 + r * 0.55).toFixed(2) : '0.25';
+      return `<rect class="chart-bar-hit" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="2.5" fill="url(#callActGrad)" opacity="${op}" data-tip-title="${fmtSec(i * size)} – ${fmtSec((i + 1) * size)}" data-tip-meta="${Math.round(val)}s active speech" />`;
     }).join('');
+
+    const curve = smoothPath(pts);
 
     const pins = (markers || []).map(m => {
       const ratio = Math.min(1, Math.max(0, (Number(m.timestamp_sec) || 0) / dur));
       const x = padX + ratio * cw;
-      return `<line x1="${x.toFixed(1)}" y1="${padT - 6}" x2="${x.toFixed(1)}" y2="${padT + ch}" stroke="var(--text-primary)" stroke-width="1" stroke-dasharray="3 3" /><circle cx="${x.toFixed(1)}" cy="${padT - 6}" r="3" fill="var(--text-primary)"><title>${esc(m.timestamp_str)} — ${esc(m.label)}</title></circle>`;
+      return `<line x1="${x.toFixed(1)}" y1="${padT - 8}" x2="${x.toFixed(1)}" y2="${padT + ch}" stroke="var(--text-primary)" stroke-width="1.2" stroke-dasharray="3 3" opacity="0.65" />
+              <circle cx="${x.toFixed(1)}" cy="${padT - 8}" r="4" fill="var(--surface)" stroke="var(--text-primary)" stroke-width="1.8" data-tip-title="${esc(m.label)}" data-tip-meta="${esc(m.timestamp_str)}${m.note ? ` · ${esc(m.note.slice(0, 60))}` : ''}" />`;
     }).join('');
 
     const ticks = [0, 0.25, 0.5, 0.75, 1].map(f => {
       const x = padX + f * cw;
       const anchor = f === 0 ? 'start' : f === 1 ? 'end' : 'middle';
-      return `<text x="${x.toFixed(1)}" y="${h - 6}" text-anchor="${anchor}" fill="var(--text-muted)" font-size="11" font-family="ui-monospace, monospace">${fmtSec(dur * f)}</text>`;
+      return `<text x="${x.toFixed(1)}" y="${h - 8}" text-anchor="${anchor}" fill="var(--text-muted)" font-size="10.5" font-family="JetBrains Mono, monospace">${fmtSec(dur * f)}</text>`;
     }).join('');
 
-    return `<svg viewBox="0 0 ${w} ${h}" class="svg-chart">${grid}${bars}${pins}${ticks}</svg>`;
+    return `<svg viewBox="0 0 ${w} ${h}" class="svg-chart">
+      <defs>
+        <linearGradient id="callActGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="var(--series-1)" stop-opacity="0.9" />
+          <stop offset="100%" stop-color="var(--series-4)" stop-opacity="0.35" />
+        </linearGradient>
+      </defs>
+      ${grid}${bars}
+      <path d="${curve}" fill="none" stroke="var(--series-1)" stroke-width="1.5" stroke-opacity="0.65" pointer-events="none" />
+      ${pins}${ticks}
+    </svg>`;
   }
 
   function buildSingleCallGraphData(rec) {
@@ -497,8 +585,10 @@
           <div class="page-sub">Voice activity, call intelligence, saved bookmarks, and system health</div>
         </div>
         <div class="row-gap">
-          <button class="btn btn-secondary btn-sm ${state.chartDays === 14 ? 'active' : ''}" data-days="14">14d</button>
-          <button class="btn btn-secondary btn-sm ${state.chartDays === 30 ? 'active' : ''}" data-days="30">30d</button>
+          <div class="segmented">
+            <button class="filter-btn ${state.chartDays === 14 ? 'active' : ''}" data-days="14" type="button">14d</button>
+            <button class="filter-btn ${state.chartDays === 30 ? 'active' : ''}" data-days="30" type="button">30d</button>
+          </div>
           <button class="btn btn-secondary btn-sm" id="openGraphBtn">${UI.icon('globe', { size: 15 })}<span>Knowledge graph</span></button>
           <button class="btn btn-primary btn-sm" id="refreshBtn">${UI.icon('reset', { size: 14 })}<span>Refresh</span></button>
         </div>
@@ -532,7 +622,7 @@
       <section class="section">
         <div class="section-head">
           <h2 class="head-with-icon">${UI.icon('activity', { size: 16 })}<span>Activity over time</span></h2>
-          <div class="row-gap">
+          <div class="segmented">
             ${['recordings', 'durationMin', 'offices', 'skeletons'].map(m => {
               const label = { recordings: 'Calls', durationMin: 'Minutes', offices: 'Offices', skeletons: 'Skeletons' }[m];
               return `<button class="filter-btn ${state.chartMetric === m ? 'active' : ''}" data-metric="${m}" type="button">${label}</button>`;
@@ -614,6 +704,7 @@
       };
     });
     bindLiveRecButtons();
+    bindChartTooltips();
   }
 
   // ---- View: Recordings Explorer (with Transcript Word Search & Snippets) ----
@@ -1394,6 +1485,7 @@
 
     if (state.pendingSearchQuery) applyTrFilter();
     if (state.pendingSeekSec !== null) seekTo(state.pendingSeekSec);
+    bindChartTooltips();
   }
 
   // ---- Recording Editor (Trim & Export Specific Ranges) ----
