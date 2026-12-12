@@ -142,25 +142,23 @@ body {
   height: 100vh;
 }
 .sidebar-top { display: flex; flex-direction: column; gap: 12px; }
-.brand-row { display: flex; align-items: center; justify-content: space-between; padding: 4px 4px 12px; border-bottom: 1px solid var(--hairline); }
+.brand-row { display: flex; align-items: center; justify-content: space-between; padding: 2px 4px 12px; border-bottom: 1px solid var(--hairline); }
 .brand-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
-.auth-brand { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; }
-.logo-badge {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  background: #0a0a0b;
-  border: 1px solid var(--hairline-strong);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
+.auth-brand { display: flex; align-items: center; gap: 14px; margin-bottom: 4px; }
+.brand-logo {
+  width: 42px;
+  height: 42px;
+  object-fit: contain;
+  display: block;
   flex-shrink: 0;
+  mix-blend-mode: screen;
 }
-.logo-badge-lg { width: 42px; height: 42px; border-radius: 10px; }
-.brand-logo { width: 88%; height: 88%; object-fit: contain; display: block; }
-[data-theme="light"] .logo-badge { background: #171717; border-color: transparent; }
-.brand-title { font-size: 15px; font-weight: 500; letter-spacing: -0.01em; }
+.brand-logo-lg { width: 60px; height: 60px; }
+[data-theme="light"] .brand-logo {
+  filter: invert(1);
+  mix-blend-mode: multiply;
+}
+.brand-title { font-size: 16px; font-weight: 500; letter-spacing: -0.01em; }
 .status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-muted); }
 .status-dot.online { background: var(--text-primary); }
 
