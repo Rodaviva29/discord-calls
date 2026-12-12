@@ -851,17 +851,31 @@
     stage._stopAscii = () => cancelAnimationFrame(rafId);
   }
 
-  // ---- shadcn / Sonner-style Stacked Toaster ----
+  // ---- shadcn / Sonner Stacked Toaster with Accumulation & Swipe-to-Dismiss ----
+  function layoutToasts() {
+    const host = document.getElementById('toaster');
+    if (!host) return;
+    const active = [...host.querySelectorAll('.toast-item:not(.toast-leaving)')];
+    // Newest toast is index 0 (front/bottom), older toasts stack behind & above on hover
+    let expandOffset = 0;
+    for (let i = active.length - 1, idx = 0; i >= 0; i--, idx++) {
+      const el = active[i];
+      el.style.setProperty('--idx', String(idx));
+      el.style.setProperty('--expand-y', `${-expandOffset}px`);
+      expandOffset += (el.offsetHeight || 62) + 10;
+    }
+  }
+
   function toast(title, opts = {}) {
     const host = document.getElementById('toaster');
     if (!host) return;
     const type = opts.type || 'default';
     const description = opts.description || '';
-    const duration = Math.max(1500, Number(opts.duration) || 3800);
+    const duration = Math.max(1800, Number(opts.duration) || 4200);
 
-    // Keep at most 4 active toasts stacked cleanly
+    // Keep up to 5 accumulated toasts cleanly
     const existing = [...host.querySelectorAll('.toast-item:not(.toast-leaving)')];
-    while (existing.length >= 4) {
+    while (existing.length >= 5) {
       const oldest = existing.shift();
       oldest?.remove();
     }
@@ -872,7 +886,7 @@
       : 'bell';
 
     const li = document.createElement('li');
-    li.className = `toast-item toast-${type}`;
+    li.className = `toast-item toast-${type} toast-entering`;
     li.setAttribute('role', type === 'error' ? 'alert' : 'status');
     li.innerHTML = `
       <span class="toast-icon">${icon(iconName, { size: 16 })}</span>
@@ -884,42 +898,227 @@
       <div class="toast-progress" style="animation-duration:${duration}ms"></div>
     `;
     host.appendChild(li);
+    layoutToasts();
+    requestAnimationFrame(() => {
+      li.classList.remove('toast-entering');
+      layoutToasts();
+    });
 
     let remaining = duration;
     let startedAt = Date.now();
     let timerId = null;
     let dismissed = false;
 
-    const dismiss = () => {
+    const dismiss = (leaveDir = 1) => {
       if (dismissed) return;
       dismissed = true;
       clearTimeout(timerId);
+      const curY = getComputedStyle(li).getPropertyValue('--expand-y') || '0px';
+      li.style.setProperty('--leave-x', leaveDir < 0 ? '-115%' : '115%');
+      li.style.setProperty('--leave-y', host.matches(':hover') ? curY : '0px');
+      li.classList.remove('swiping');
       li.classList.add('toast-leaving');
-      setTimeout(() => li.remove(), 210);
+      layoutToasts();
+      setTimeout(() => {
+        li.remove();
+        layoutToasts();
+      }, 220);
     };
 
     const schedule = () => {
       startedAt = Date.now();
       clearTimeout(timerId);
-      timerId = setTimeout(dismiss, remaining);
+      timerId = setTimeout(() => dismiss(1), remaining);
     };
 
-    li.addEventListener('pointerenter', () => {
+    // Pause timer on toaster hover
+    const pauseTimer = () => {
       clearTimeout(timerId);
-      remaining = Math.max(400, remaining - (Date.now() - startedAt));
-    });
+      remaining = Math.max(500, remaining - (Date.now() - startedAt));
+    };
+    li.addEventListener('pointerenter', pauseTimer);
     li.addEventListener('pointerleave', () => {
-      if (!dismissed) schedule();
+      if (!dismissed && !swiping) schedule();
     });
-    li.querySelector('.toast-close')?.addEventListener('click', dismiss);
+
+    // Horizontal Swipe-to-Dismiss gesture
+    let swiping = false;
+    let startX = 0;
+    let startTime = 0;
+    let dx = 0;
+
+    li.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || e.target.closest('.toast-close')) return;
+      swiping = true;
+      startX = e.clientX;
+      startTime = Date.now();
+      dx = 0;
+      pauseTimer();
+      li.classList.add('swiping');
+      li.setPointerCapture?.(e.pointerId);
+    });
+    li.addEventListener('pointermove', (e) => {
+      if (!swiping) return;
+      dx = e.clientX - startX;
+      li.style.setProperty('--swipe-x', `${dx}px`);
+      li.style.opacity = String(Math.max(0.25, 1 - Math.abs(dx) / 220));
+    });
+    const finishSwipe = (e) => {
+      if (!swiping) return;
+      swiping = false;
+      li.classList.remove('swiping');
+      try { li.releasePointerCapture?.(e.pointerId); } catch {}
+      const elapsed = Math.max(1, Date.now() - startTime);
+      const velocity = Math.abs(dx) / elapsed;
+      if (Math.abs(dx) >= 72 || (Math.abs(dx) >= 28 && velocity > 0.45)) {
+        dismiss(dx < 0 ? -1 : 1);
+      } else {
+        li.style.removeProperty('--swipe-x');
+        li.style.removeProperty('opacity');
+        if (!dismissed) schedule();
+      }
+    };
+    li.addEventListener('pointerup', finishSwipe);
+    li.addEventListener('pointercancel', finishSwipe);
+
+    li.querySelector('.toast-close')?.addEventListener('click', () => dismiss(1));
     schedule();
     return dismiss;
   }
 
   toast.success = (title, opts = {}) => toast(title, { ...opts, type: 'success' });
-  toast.error = (title, opts = {}) => toast(title, { ...opts, type: 'error', duration: opts.duration || 4800 });
+  toast.error = (title, opts = {}) => toast(title, { ...opts, type: 'error', duration: opts.duration || 5000 });
   toast.warning = (title, opts = {}) => toast(title, { ...opts, type: 'warning' });
   toast.info = (title, opts = {}) => toast(title, { ...opts, type: 'info' });
+
+  // ---- Custom Multi-Select Dropdown (.cmultiselect) ----
+  let closeActiveMulti = null;
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.cmultiselect') && closeActiveMulti) {
+      closeActiveMulti();
+      closeActiveMulti = null;
+    }
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && closeActiveMulti) {
+      closeActiveMulti();
+      closeActiveMulti = null;
+    }
+  });
+
+  function mountMultiSelect(container, { placeholder = 'All', options = [], selected = [], onChange = () => {} } = {}) {
+    if (!container) return;
+    const current = new Set(Array.isArray(selected) ? selected : []);
+    let isOpen = false;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'cmultiselect';
+
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'cmultiselect-trigger';
+    trigger.setAttribute('aria-haspopup', 'listbox');
+    trigger.setAttribute('aria-expanded', 'false');
+
+    const menu = document.createElement('div');
+    menu.className = 'cmultiselect-menu hidden';
+    menu.setAttribute('role', 'listbox');
+    menu.setAttribute('aria-multiselectable', 'true');
+
+    const normOpts = options.map(o => typeof o === 'string' ? { value: o, label: o } : o);
+
+    function syncTrigger() {
+      const vals = [...current];
+      let labelHtml;
+      if (vals.length === 0) {
+        labelHtml = `<span class="cmultiselect-label" style="color:var(--text-secondary)">${esc(placeholder)}</span>`;
+      } else if (vals.length === 1) {
+        const match = normOpts.find(o => o.value === vals[0]);
+        labelHtml = `<span class="cmultiselect-label"><span>${esc(match?.label || vals[0])}</span></span>`;
+      } else {
+        const first = normOpts.find(o => o.value === vals[0])?.label || vals[0];
+        labelHtml = `<span class="cmultiselect-label"><span>${esc(first)}</span><span class="cmultiselect-count">+${vals.length - 1}</span></span>`;
+      }
+      trigger.innerHTML = `${labelHtml}<span class="cselect-chevron">${icon('chevronDown', { size: 15 })}</span>`;
+    }
+
+    function renderMenu() {
+      const optsHtml = normOpts.length > 0
+        ? normOpts.map(o => {
+            const on = current.has(o.value);
+            return `
+              <button type="button" class="cmultiselect-opt ${on ? 'checked' : ''}" data-ms-val="${esc(o.value)}" role="option" aria-selected="${on}">
+                <span class="ccheck-box" aria-hidden="true">
+                  <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                </span>
+                <span class="cselect-opt-text">${esc(o.label)}</span>
+              </button>
+            `;
+          }).join('')
+        : `<div class="muted" style="font-size:12px;padding:8px 10px">No options available</div>`;
+
+      menu.innerHTML = `
+        <div class="cmultiselect-opts">${optsHtml}</div>
+        <div class="cmultiselect-foot">
+          <button type="button" data-ms-clear="1">Clear</button>
+          <button type="button" data-ms-done="1" style="color:var(--text-primary)">Done</button>
+        </div>
+      `;
+
+      menu.querySelectorAll('[data-ms-val]').forEach(btn => {
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          const val = btn.dataset.msVal;
+          if (current.has(val)) current.delete(val);
+          else current.add(val);
+          syncTrigger();
+          renderMenu();
+          onChange([...current]);
+        };
+      });
+      menu.querySelector('[data-ms-clear]')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (current.size === 0) return;
+        current.clear();
+        syncTrigger();
+        renderMenu();
+        onChange([]);
+      });
+      menu.querySelector('[data-ms-done]')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closeMenu();
+      });
+    }
+
+    function closeMenu() {
+      isOpen = false;
+      wrap.classList.remove('open');
+      menu.classList.add('hidden');
+      trigger.setAttribute('aria-expanded', 'false');
+    }
+
+    trigger.onclick = (e) => {
+      e.stopPropagation();
+      if (isOpen) {
+        closeMenu();
+        closeActiveMulti = null;
+      } else {
+        if (closeActiveMulti) closeActiveMulti();
+        isOpen = true;
+        wrap.classList.add('open');
+        menu.classList.remove('hidden');
+        trigger.setAttribute('aria-expanded', 'true');
+        closeActiveMulti = closeMenu;
+      }
+    };
+
+    syncTrigger();
+    renderMenu();
+    wrap.appendChild(trigger);
+    wrap.appendChild(menu);
+    container.innerHTML = '';
+    container.appendChild(wrap);
+  }
 
   // ---- Smooth Sliding Sidebar Tab Indicator ----
   function syncNavSlider(instant = false) {
@@ -954,6 +1153,7 @@
     checkboxHtml,
     enhanceSelect,
     enhanceSelects,
+    mountMultiSelect,
     enhanceSlidingGroups,
     mountKnowledgeGraph,
     mountAsciiFooter,

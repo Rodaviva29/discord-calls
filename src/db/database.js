@@ -666,20 +666,28 @@ async function listRecordings({
         where.push(`(r.title ILIKE ${p} OR r.overview ILIKE ${p} OR r.transcript_text ILIKE ${p} OR r.channel_name ILIKE ${p})`);
     }
 
-    if (speaker && speaker.trim()) {
-        params.push(`%${speaker.trim()}%`);
-        const p = `$${params.length}`;
-        where.push(`(EXISTS (SELECT 1 FROM recording_participants p2 WHERE p2.recording_id = r.id AND p2.display_name ILIKE ${p}) OR r.transcript_text ILIKE ${p})`);
+    const toList = (val) => (Array.isArray(val) ? val : String(val || '').split(','))
+        .map(s => String(s || '').trim())
+        .filter(Boolean);
+
+    const speakers = toList(speaker);
+    if (speakers.length > 0) {
+        const patterns = speakers.map(sp => `%${sp}%`);
+        params.push(patterns);
+        const p = `$${params.length}::text[]`;
+        where.push(`(EXISTS (SELECT 1 FROM recording_participants p2 WHERE p2.recording_id = r.id AND p2.display_name ILIKE ANY(${p})) OR r.transcript_text ILIKE ANY(${p}))`);
     }
 
-    if (mode && mode.trim()) {
-        params.push(mode.trim().toLowerCase());
-        where.push(`LOWER(r.mode) = $${params.length}`);
+    const modes = toList(mode).map(m => m.toLowerCase());
+    if (modes.length > 0) {
+        params.push(modes);
+        where.push(`LOWER(r.mode) = ANY($${params.length}::text[])`);
     }
 
-    if (tone && tone.trim()) {
-        params.push(tone.trim().toLowerCase());
-        where.push(`LOWER(r.overall_tone) = $${params.length}`);
+    const tones = toList(tone).map(t => `%${t}%`);
+    if (tones.length > 0) {
+        params.push(tones);
+        where.push(`r.overall_tone ILIKE ANY($${params.length}::text[])`);
     }
 
     if (from && Number.isFinite(Number(from))) {

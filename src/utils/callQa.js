@@ -360,11 +360,13 @@ async function synthesizeWithLlm(config, question, evidenceChunks, history = [])
     const systemPrompt = `You are Discord Calls Archive Assistant. You operate in STRICT CLOSED-BOOK MODE.
 
 ABSOLUTE RULES:
-1. You MUST answer ONLY using the recorded call excerpts provided below.
-2. NEVER use outside world knowledge, general trivia, coding assistance, math, opinions, or assumptions not explicitly stated in the excerpts.
-3. If the provided recorded call excerpts do NOT directly contain the information needed to answer the user's question, you MUST output ONLY the exact token: ${REFUSAL_SENTINEL}
-4. Do NOT apologize or answer partially with general knowledge when the topic is not in the call recordings — output ONLY ${REFUSAL_SENTINEL}.
-5. When the excerpts DO contain the answer, respond concisely in the same language as the user's question, citing the speaker name, call title, and timestamp (e.g. [00:12]).
+1. You MUST answer ONLY using the recorded call excerpts provided below (you may understand paraphrases, synonyms, and cross-language queries PT/EN/ES as long as the factual answer is genuinely in the excerpts).
+2. NEVER use outside world knowledge, general trivia, coding assistance, math, weather, opinions, or assumptions not explicitly supported by the excerpts.
+3. If the provided recorded call excerpts do NOT contain the answer to the user's question, return strictly:
+   {"answered": false, "answer": "", "citedIds": []}
+4. When the excerpts DO contain the answer, return strictly valid JSON (no markdown fences):
+   {"answered": true, "answer": "Concise answer in the same language as the user's question, citing speakers and [MM:SS] timestamps.", "citedIds": [1, 2]}
+5. citedIds must contain ONLY the integer excerpt numbers [N] from RECORDED CALL EXCERPTS that directly support your answer.
 
 RECORDED CALL EXCERPTS:
 ${contextBlock}`;
@@ -392,7 +394,7 @@ ${contextBlock}`;
         body: JSON.stringify({
             model: config.model,
             temperature: 0.1,
-            max_tokens: 700,
+            max_tokens: 750,
             messages
         })
     });
@@ -403,7 +405,27 @@ ${contextBlock}`;
     }
 
     const data = await res.json();
-    return (data.choices?.[0]?.message?.content || '').trim();
+    const raw = (data.choices?.[0]?.message?.content || '').trim();
+    if (!raw || raw.includes(REFUSAL_SENTINEL)) {
+        return { answered: false, answer: '', citedIds: [] };
+    }
+
+    // Parse structured JSON response from LLM
+    const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+    const first = cleaned.indexOf('{');
+    const last = cleaned.lastIndexOf('}');
+    if (first !== -1 && last > first) {
+        try {
+            const parsed = JSON.parse(cleaned.slice(first, last + 1));
+            return {
+                answered: Boolean(parsed.answered) && Boolean(String(parsed.answer || '').trim()),
+                answer: String(parsed.answer || '').trim(),
+                citedIds: Array.isArray(parsed.citedIds) ? parsed.citedIds.map(Number).filter(n => Number.isInteger(n) && n >= 1) : []
+            };
+        } catch {}
+    }
+
+    return { answered: true, answer: raw, citedIds: [] };
 }
 
 /**
@@ -462,11 +484,86 @@ async function answerFromRecordings({
     const metaIntent = detectCallMetaIntent(cleanQuestion);
     const offTopic = looksLikeOffTopicPrompt(cleanQuestion);
     const { scored, qTokens } = scoreChunks(chunks, cleanQuestion, offTopic ? null : metaIntent);
-
-    // Hard grounding gate:
-    // - Off-topic prompts MUST have strong verbatim transcript overlap (>= 2 tokens & score >= 4.5) or be refused immediately.
-    // - General questions without a call-meta intent MUST match at least 1 meaningful content token with score >= 1.8.
     const best = scored[0] || null;
+    const aiCfg = getSummaryConfig();
+
+    const toCitation = (c) => ({
+        recordingId: c.recordingId,
+        recordingTitle: c.recordingTitle,
+        channelName: c.channelName,
+        timestampSec: c.timestampSec,
+        timestampStr: c.timestampStr,
+        speaker: c.speaker,
+        kind: c.kind,
+        quote: c.text.length > 180 ? `${c.text.slice(0, 177)}...` : c.text
+    });
+
+    // When a real LLM provider IS configured: use full semantic RAG (supports cross-language PT/EN/ES & paraphrases!)
+    // while still short-circuiting obvious off-topic trivia/coding prompts before spending tokens.
+    if (aiCfg) {
+        if (offTopic && (!best || best.matchedTokens < 2 || best.score < 4.5)) {
+            return {
+                answered: false,
+                groundedOnlyRefusal: true,
+                answer: getRefusalMessage('ungrounded', lang),
+                citations: [],
+                recordingsSearched: recordings.length,
+                provider: `${aiCfg.displayName} (strict-guardrail)`
+            };
+        }
+
+        const llmContext = [];
+        const seen = new Set();
+        const pushChunk = (c) => {
+            const key = `${c.recordingId}:${c.kind}:${c.timestampSec}:${c.text.slice(0, 60)}`;
+            if (seen.has(key)) return;
+            seen.add(key);
+            llmContext.push(c);
+        };
+
+        // 1. Top lexical-matched excerpts first
+        for (const entry of scored) {
+            pushChunk(entry.chunk);
+            if (llmContext.length >= 16) break;
+        }
+        // 2. Supplement with overviews, decisions, bookmarks & recent transcript excerpts so semantic/cross-language queries always find context
+        for (const kind of ['overview', 'decision', 'bookmark', 'topic', 'transcript']) {
+            for (const c of chunks) {
+                if (c.kind === kind) pushChunk(c);
+                if (llmContext.length >= 24) break;
+            }
+            if (llmContext.length >= 24) break;
+        }
+
+        try {
+            const llmRes = await synthesizeWithLlm(aiCfg, cleanQuestion, llmContext, history);
+            if (!llmRes.answered || !llmRes.answer) {
+                return {
+                    answered: false,
+                    groundedOnlyRefusal: true,
+                    answer: getRefusalMessage('ungrounded', lang),
+                    citations: [],
+                    recordingsSearched: recordings.length,
+                    provider: `${aiCfg.displayName} (strict-guardrail)`
+                };
+            }
+            const citedChunks = llmRes.citedIds.length > 0
+                ? llmRes.citedIds.map(i => llmContext[i - 1]).filter(Boolean)
+                : llmContext.slice(0, 5);
+            return {
+                answered: true,
+                groundedOnlyRefusal: false,
+                answer: llmRes.answer,
+                citations: citedChunks.slice(0, 6).map(toCitation),
+                recordingsSearched: recordings.length,
+                provider: `${aiCfg.displayName} (${aiCfg.model})`
+            };
+        } catch (err) {
+            console.warn('[CallQA] LLM synthesis failed, falling back to extractive grounded mode:', err.message);
+        }
+    }
+
+    // Fallback when no AI provider key is configured: strict extractive lexical search (zero hallucination)
     const hasGroundedMatch = Boolean(
         best && (
             offTopic
@@ -488,7 +585,6 @@ async function answerFromRecordings({
         };
     }
 
-    // Select top unique evidence chunks (deduplicate near-identical text)
     const selected = [];
     const seen = new Set();
     for (const entry of scored) {
@@ -499,51 +595,13 @@ async function answerFromRecordings({
         if (selected.length >= 14) break;
     }
 
-    const citations = selected.slice(0, 6).map(c => ({
-        recordingId: c.recordingId,
-        recordingTitle: c.recordingTitle,
-        channelName: c.channelName,
-        timestampSec: c.timestampSec,
-        timestampStr: c.timestampStr,
-        speaker: c.speaker,
-        kind: c.kind,
-        quote: c.text.length > 180 ? `${c.text.slice(0, 177)}...` : c.text
-    }));
-
-    const aiCfg = getSummaryConfig();
-    if (aiCfg) {
-        try {
-            const llmText = await synthesizeWithLlm(aiCfg, cleanQuestion, selected, history);
-            if (!llmText || llmText.includes(REFUSAL_SENTINEL)) {
-                return {
-                    answered: false,
-                    groundedOnlyRefusal: true,
-                    answer: getRefusalMessage('ungrounded', lang),
-                    citations: [],
-                    recordingsSearched: recordings.length,
-                    provider: `${aiCfg.displayName} (strict-guardrail)`
-                };
-            }
-            return {
-                answered: true,
-                groundedOnlyRefusal: false,
-                answer: llmText,
-                citations,
-                recordingsSearched: recordings.length,
-                provider: `${aiCfg.displayName} (${aiCfg.model})`
-            };
-        } catch (err) {
-            console.warn('[CallQA] LLM synthesis failed, falling back to extractive grounded mode:', err.message);
-        }
-    }
-
     return {
         answered: true,
         groundedOnlyRefusal: false,
         answer: buildExtractiveAnswer(selected, metaIntent, lang),
-        citations,
+        citations: selected.slice(0, 6).map(toCitation),
         recordingsSearched: recordings.length,
-        provider: 'Extractive archive index'
+        provider: 'Archive search fallback (no AI key)'
     };
 }
 

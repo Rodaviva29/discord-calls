@@ -14,10 +14,10 @@
     chartMetric: 'recordings',
     chartDays: 30,
     recSearch: '',
-    recSpeaker: '',
+    recSpeakers: [],
     recDate: '',
-    recMode: '',
-    recTone: '',
+    recModes: [],
+    recTones: [],
     bmSearch: '',
     bmRecordingId: '',
     bmPinnedOnly: false,
@@ -761,31 +761,43 @@
     bindChartTooltips();
   }
 
-  // ---- View: Recordings Explorer (with Transcript Word Search & Multi-Filters) ----
+  // ---- View: Recordings Explorer (with Transcript Word Search & Multi-Select Filters) ----
   async function renderRecordings() {
     const gid = state.selectedGuildId;
-    const qs = new URLSearchParams();
-    if (gid) qs.set('guildId', gid);
-    if (state.recSearch) qs.set('search', state.recSearch);
-    if (state.recSpeaker) qs.set('speaker', state.recSpeaker);
-    if (state.recMode) qs.set('mode', state.recMode);
-    if (state.recTone) qs.set('tone', state.recTone);
-    if (state.recDate) {
-      const days = Number(state.recDate);
-      if (days > 0) qs.set('from', String(Date.now() - days * 86400000));
-    }
-    qs.set('limit', '50');
+    const buildQuery = () => {
+      const qs = new URLSearchParams();
+      if (gid) qs.set('guildId', gid);
+      if (state.recSearch) qs.set('search', state.recSearch);
+      if (state.recSpeakers.length > 0) qs.set('speaker', state.recSpeakers.join(','));
+      if (state.recModes.length > 0) qs.set('mode', state.recModes.join(','));
+      if (state.recTones.length > 0) qs.set('tone', state.recTones.join(','));
+      if (state.recDate) {
+        const days = Number(state.recDate);
+        if (days > 0) qs.set('from', String(Date.now() - days * 86400000));
+      }
+      qs.set('limit', '50');
+      return qs.toString();
+    };
 
     const [data, analytics] = await Promise.all([
-      api(`/api/recordings?${qs.toString()}`),
+      api(`/api/recordings?${buildQuery()}`),
       api(`/api/analytics?${gid ? `guildId=${encodeURIComponent(gid)}&` : ''}days=90`).catch(() => ({ topSpeakers: [] }))
     ]);
 
     const speakerOptions = [...new Set((analytics.topSpeakers || []).map(s => s.display_name).filter(Boolean))];
-    const hasFilters = Boolean(state.recSearch || state.recSpeaker || state.recDate || state.recMode || state.recTone);
+    const modeOptions = [
+      { value: 'on-demand', label: 'On-demand' },
+      { value: 'manual', label: 'Manual' },
+      { value: 'auto', label: 'Auto-record' }
+    ];
+    const toneOptions = ['Constructive', 'Collaborative', 'Focused', 'Positive', 'Analytical', 'Energetic', 'Neutral', 'Concerned'];
 
-    const listHtml = data.items.length > 0
-      ? data.items.map(r => {
+    const hasFilters = () => Boolean(
+      state.recSearch || state.recSpeakers.length || state.recDate || state.recModes.length || state.recTones.length
+    );
+
+    const buildListHtml = (resData) => (resData.items || []).length > 0
+      ? resData.items.map(r => {
           const snippetsHtml = (r.matchedSnippets || []).length > 0
             ? `<div class="snippet-list">
                 ${r.matchedSnippets.map(sn => `
@@ -818,29 +830,24 @@
       : `<div class="empty-state">
           ${UI.icon('search', { size: 30 })}
           <div>No recordings match the current filters</div>
-          ${hasFilters ? '<button class="btn btn-secondary btn-sm" id="clearRecFiltersEmpty">Reset filters</button>' : ''}
+          ${hasFilters() ? '<button class="btn btn-secondary btn-sm" id="clearRecFiltersEmpty">Reset filters</button>' : ''}
         </div>`;
 
     $('viewRoot').innerHTML = `
       <div class="page-head">
         <div>
           <h1 class="head-with-icon">${UI.icon('headphones', { size: 26 })}<span>Recordings</span></h1>
-          <div class="page-sub">${data.total} call(s) matched · Filter by speaker, date, mode, tone, or spoken transcript words</div>
+          <div class="page-sub" id="recSubCount">${data.total} call(s) matched · Multi-select filters by speaker, mode, tone, date, or transcript words</div>
         </div>
-        ${hasFilters ? `<button class="btn btn-secondary btn-sm" id="clearRecFiltersBtn">${UI.icon('x', { size: 15 })}<span>Reset filters</span></button>` : ''}
+        <button class="btn btn-secondary btn-sm ${hasFilters() ? '' : 'hidden'}" id="clearRecFiltersBtn">${UI.icon('x', { size: 15 })}<span>Reset filters</span></button>
       </div>
 
       <div class="filter-bar">
-        <div class="input-icon-wrap" style="flex:2;min-width:240px">
+        <div class="input-icon-wrap" style="flex:2;min-width:220px">
           <span class="input-icon">${UI.icon('search', { size: 16 })}</span>
           <input id="recSearchInput" type="search" class="input" placeholder="Search spoken words, titles, topics…" value="${esc(state.recSearch)}" />
         </div>
-        <div style="width:168px">
-          <select id="recSpeakerSelect" class="select">
-            <option value="" ${state.recSpeaker === '' ? 'selected' : ''}>All speakers</option>
-            ${speakerOptions.map(sp => `<option value="${esc(sp)}" ${state.recSpeaker === sp ? 'selected' : ''}>${esc(sp)}</option>`).join('')}
-          </select>
-        </div>
+        <div id="recSpeakerMulti" style="width:176px"></div>
         <div style="width:152px">
           <select id="recDateSelect" class="select">
             <option value="" ${state.recDate === '' ? 'selected' : ''}>Any date</option>
@@ -850,64 +857,72 @@
             <option value="90" ${state.recDate === '90' ? 'selected' : ''}>Last 90 days</option>
           </select>
         </div>
-        <div style="width:150px">
-          <select id="recModeSelect" class="select">
-            <option value="" ${state.recMode === '' ? 'selected' : ''}>All modes</option>
-            <option value="on-demand" ${state.recMode === 'on-demand' ? 'selected' : ''}>On-demand</option>
-            <option value="manual" ${state.recMode === 'manual' ? 'selected' : ''}>Manual</option>
-            <option value="auto" ${state.recMode === 'auto' ? 'selected' : ''}>Auto-record</option>
-          </select>
-        </div>
-        <div style="width:150px">
-          <select id="recToneSelect" class="select">
-            <option value="" ${state.recTone === '' ? 'selected' : ''}>All tones</option>
-            ${['Constructive', 'Collaborative', 'Focused', 'Energetic', 'Neutral', 'Concerned'].map(t =>
-              `<option value="${t}" ${state.recTone === t ? 'selected' : ''}>${t}</option>`
-            ).join('')}
-          </select>
-        </div>
+        <div id="recModeMulti" style="width:158px"></div>
+        <div id="recToneMulti" style="width:158px"></div>
       </div>
 
-      <div class="stack">${listHtml}</div>
+      <div id="recListHost" class="stack">${buildListHtml(data)}</div>
     `;
 
-    UI.enhanceSelects($('viewRoot'));
-    let debounce = null;
-    const searchEl = $('recSearchInput');
-    if (state.recSearch) {
-      searchEl.focus();
-      searchEl.setSelectionRange(searchEl.value.length, searchEl.value.length);
-    }
-    searchEl.addEventListener('input', (e) => {
-      state.recSearch = e.target.value;
-      clearTimeout(debounce);
-      debounce = setTimeout(() => renderRecordings(), 220);
-    });
-    $('recSpeakerSelect').onchange = (e) => { state.recSpeaker = e.target.value; renderRecordings(); };
-    $('recDateSelect').onchange = (e) => { state.recDate = e.target.value; renderRecordings(); };
-    $('recModeSelect').onchange = (e) => { state.recMode = e.target.value; renderRecordings(); };
-    $('recToneSelect').onchange = (e) => { state.recTone = e.target.value; renderRecordings(); };
+    const bindListEvents = () => {
+      if ($('clearRecFiltersEmpty')) $('clearRecFiltersEmpty').onclick = resetRecFilters;
+      document.querySelectorAll('[data-snippet-rec]').forEach(el => {
+        el.onclick = (e) => {
+          e.stopPropagation();
+          navigate('recording-detail', el.dataset.snippetRec, { t: el.dataset.snippetSec, q: state.recSearch });
+        };
+      });
+      document.querySelectorAll('[data-open-rec]').forEach(el => {
+        el.onclick = () => navigate('recording-detail', el.dataset.openRec, state.recSearch ? { q: state.recSearch } : null);
+      });
+    };
+
+    const refreshListOnly = async () => {
+      const next = await api(`/api/recordings?${buildQuery()}`);
+      if ($('recListHost')) $('recListHost').innerHTML = buildListHtml(next);
+      if ($('recSubCount')) $('recSubCount').textContent = `${next.total} call(s) matched · Multi-select filters by speaker, mode, tone, date, or transcript words`;
+      $('clearRecFiltersBtn')?.classList.toggle('hidden', !hasFilters());
+      bindListEvents();
+    };
 
     const resetRecFilters = () => {
       state.recSearch = '';
-      state.recSpeaker = '';
+      state.recSpeakers = [];
       state.recDate = '';
-      state.recMode = '';
-      state.recTone = '';
+      state.recModes = [];
+      state.recTones = [];
       renderRecordings();
     };
-    if ($('clearRecFiltersBtn')) $('clearRecFiltersBtn').onclick = resetRecFilters;
-    if ($('clearRecFiltersEmpty')) $('clearRecFiltersEmpty').onclick = resetRecFilters;
 
-    document.querySelectorAll('[data-snippet-rec]').forEach(el => {
-      el.onclick = (e) => {
-        e.stopPropagation();
-        navigate('recording-detail', el.dataset.snippetRec, { t: el.dataset.snippetSec, q: state.recSearch });
-      };
+    UI.enhanceSelects($('viewRoot'));
+    UI.mountMultiSelect($('recSpeakerMulti'), {
+      placeholder: 'Speakers',
+      options: speakerOptions,
+      selected: state.recSpeakers,
+      onChange: (vals) => { state.recSpeakers = vals; refreshListOnly(); }
     });
-    document.querySelectorAll('[data-open-rec]').forEach(el => {
-      el.onclick = () => navigate('recording-detail', el.dataset.openRec, state.recSearch ? { q: state.recSearch } : null);
+    UI.mountMultiSelect($('recModeMulti'), {
+      placeholder: 'Modes',
+      options: modeOptions,
+      selected: state.recModes,
+      onChange: (vals) => { state.recModes = vals; refreshListOnly(); }
     });
+    UI.mountMultiSelect($('recToneMulti'), {
+      placeholder: 'Tones',
+      options: toneOptions,
+      selected: state.recTones,
+      onChange: (vals) => { state.recTones = vals; refreshListOnly(); }
+    });
+
+    let debounce = null;
+    $('recSearchInput').addEventListener('input', (e) => {
+      state.recSearch = e.target.value;
+      clearTimeout(debounce);
+      debounce = setTimeout(refreshListOnly, 200);
+    });
+    $('recDateSelect').onchange = (e) => { state.recDate = e.target.value; refreshListOnly(); };
+    $('clearRecFiltersBtn').onclick = resetRecFilters;
+    bindListEvents();
   }
 
   // ---- View: Cross-Call Knowledge ----
@@ -3327,57 +3342,59 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
       : [];
 
     $('viewRoot').innerHTML = `
-      <div class="page-head">
-        <div>
-          <h1 class="head-with-icon">${UI.icon('message', { size: 26 })}<span>Ask calls</span></h1>
-          <div class="page-sub">Multi-session chat strictly grounded in recorded call audio transcripts, bookmarks, and decisions — refuses anything outside the recordings</div>
-        </div>
-        <div class="row-gap">
-          <span class="chat-guard-pill">
-            ${UI.icon('lock', { size: 15 })}
-            <span>Recorded audio only</span>
-          </span>
-        </div>
-      </div>
-
-      <div class="chat-workspace">
-        <aside class="chat-sessions-panel">
-          <div class="chat-sessions-head">
-            <span class="item-title" style="font-size:13px">Sessions</span>
-            <button type="button" class="btn btn-primary btn-sm" id="newChatSessionBtn">
-              ${UI.icon('plus', { size: 15 })}
-              <span>New chat</span>
-            </button>
+      <div class="chat-page-wrap">
+        <div class="page-head">
+          <div>
+            <h1 class="head-with-icon">${UI.icon('message', { size: 26 })}<span>Ask calls</span></h1>
+            <div class="page-sub">Multi-session AI chat strictly grounded in recorded call audio transcripts, bookmarks, and decisions — refuses anything outside the recordings</div>
           </div>
-          <div id="chatSessionsList" class="chat-sessions-list"></div>
-        </aside>
+          <div class="row-gap">
+            <span class="chat-guard-pill">
+              ${UI.icon('lock', { size: 15 })}
+              <span>Recorded audio only</span>
+            </span>
+          </div>
+        </div>
 
-        <section class="chat-shell">
-          <div class="chat-topbar">
-            <div class="row-gap" style="flex:1;min-width:220px">
-              <span class="muted" style="font-size:12px">Scope:</span>
-              <div style="width:min(340px, 100%)">
-                <select id="chatScopeSelect" class="select">
-                  <option value="" ${state.chatRecordingId === '' ? 'selected' : ''}>All recorded calls (${recordings.length})</option>
-                  ${recordings.map(r => `<option value="${esc(r.id)}" ${state.chatRecordingId === r.id ? 'selected' : ''}>${esc(r.title)} (${esc(r.duration_str)})</option>`).join('')}
-                </select>
+        <div class="chat-workspace">
+          <aside class="chat-sessions-panel">
+            <div class="chat-sessions-head">
+              <span class="item-title" style="font-size:13px">Sessions</span>
+              <button type="button" class="btn btn-primary btn-sm" id="newChatSessionBtn">
+                ${UI.icon('plus', { size: 15 })}
+                <span>New chat</span>
+              </button>
+            </div>
+            <div id="chatSessionsList" class="chat-sessions-list"></div>
+          </aside>
+
+          <section class="chat-shell">
+            <div class="chat-topbar">
+              <div class="row-gap" style="flex:1;min-width:220px">
+                <span class="muted" style="font-size:12px">Scope:</span>
+                <div style="width:min(340px, 100%)">
+                  <select id="chatScopeSelect" class="select">
+                    <option value="" ${state.chatRecordingId === '' ? 'selected' : ''}>All recorded calls (${recordings.length})</option>
+                    ${recordings.map(r => `<option value="${esc(r.id)}" ${state.chatRecordingId === r.id ? 'selected' : ''}>${esc(r.title)} (${esc(r.duration_str)})</option>`).join('')}
+                  </select>
+                </div>
+              </div>
+              <div class="row-gap">
+                <span class="tag mono">/ask in Discord</span>
               </div>
             </div>
-            <div class="row-gap">
-              <span class="tag mono">/ask in Discord</span>
-            </div>
-          </div>
 
-          <div id="chatMessages" class="chat-messages"></div>
+            <div id="chatMessages" class="chat-messages"></div>
 
-          <form id="chatForm" class="chat-composer">
-            <textarea id="chatInput" class="chat-input" rows="1" placeholder="${recordings.length > 0 ? 'Ask something discussed, decided, or bookmarked in the recorded calls…' : 'No recorded calls indexed yet…'}" ${recordings.length === 0 ? 'disabled' : ''}></textarea>
-            <button type="submit" id="chatSendBtn" class="btn btn-primary" ${recordings.length === 0 ? 'disabled' : ''}>
-              ${UI.icon('send', { size: 16 })}
-              <span>Ask</span>
-            </button>
-          </form>
-        </section>
+            <form id="chatForm" class="chat-composer">
+              <textarea id="chatInput" class="chat-input" rows="1" placeholder="${recordings.length > 0 ? 'Ask something discussed, decided, or bookmarked in the recorded calls…' : 'No recorded calls indexed yet…'}" ${recordings.length === 0 ? 'disabled' : ''}></textarea>
+              <button type="submit" id="chatSendBtn" class="btn btn-primary" ${recordings.length === 0 ? 'disabled' : ''}>
+                ${UI.icon('send', { size: 16 })}
+                <span>Ask</span>
+              </button>
+            </form>
+          </section>
+        </div>
       </div>
     `;
 
