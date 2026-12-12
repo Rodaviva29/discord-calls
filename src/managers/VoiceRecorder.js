@@ -183,7 +183,7 @@ class VoiceRecorder {
     /**
      * Bookmark an important timestamp during an active recording.
      */
-    addMarker({ label = '', userId = null, displayName = 'User' } = {}) {
+    addMarker({ label = '', note = '', pinned = false, userId = null, displayName = 'User' } = {}) {
         if (!this.recording) return null;
 
         const elapsedSec = Math.floor(this.getEffectiveElapsedMs() / 1000);
@@ -192,9 +192,12 @@ class VoiceRecorder {
             || tg(this.client, this.guildId, 'record.markDefaultLabel');
 
         const marker = {
+            id: `live_${Date.now()}_${this.markers.length}`,
             timestampSec: elapsedSec,
             timestampStr,
             label: cleanLabel,
+            note: String(note || '').trim().slice(0, 1000),
+            pinned: Boolean(pinned),
             markedBy: displayName,
             markedById: userId,
             createdAt: Date.now()
@@ -203,6 +206,25 @@ class VoiceRecorder {
         this.markers.push(marker);
         this.log(`[Recorder] Marker added at ${timestampStr}: ${cleanLabel}`);
         return marker;
+    }
+
+    /**
+     * Update a live bookmark's label, note, or pinned status during an active recording.
+     */
+    updateMarker(index, patch = {}) {
+        if (!this.recording || index < 0 || index >= this.markers.length) return null;
+        const m = this.markers[index];
+        if (patch.label !== undefined) {
+            const clean = String(patch.label).trim().slice(0, 200);
+            if (clean) m.label = clean;
+        }
+        if (patch.note !== undefined) {
+            m.note = String(patch.note || '').trim().slice(0, 1000);
+        }
+        if (patch.pinned !== undefined) {
+            m.pinned = Boolean(patch.pinned);
+        }
+        return m;
     }
 
     _getStorageConfig() {

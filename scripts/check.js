@@ -358,11 +358,48 @@ function createMockPgPool() {
         if (s.startsWith('INSERT INTO recording_markers')) {
             const m = {
                 id: state.nextMarkerId++, recording_id: params[0], timestamp_sec: params[1],
-                timestamp_str: params[2], label: params[3], marked_by: params[4],
-                marked_by_id: params[5], created_at: params[6]
+                timestamp_str: params[2], label: params[3], note: params[4] || '',
+                pinned: Boolean(params[5]), marked_by: params[6],
+                marked_by_id: params[7], created_at: params[8]
             };
             state.recording_markers.push(m);
             return { rows: [m], rowCount: 1 };
+        }
+        if (s.startsWith('UPDATE recording_markers SET')) {
+            const recId = params[params.length - 1];
+            const mId = Number(params[params.length - 2]);
+            const m = state.recording_markers.find(x => x.id === mId && x.recording_id === recId);
+            if (!m) return { rows: [], rowCount: 0 };
+            const setClause = s.slice('UPDATE recording_markers SET '.length, s.indexOf(' WHERE '));
+            for (const part of setClause.split(',')) {
+                const [col, ph] = part.trim().split('=').map(x => x.trim());
+                const idx = Number(ph.slice(1)) - 1;
+                m[col] = params[idx];
+            }
+            return { rows: [m], rowCount: 1 };
+        }
+        if (s.startsWith('SELECT m.id, m.recording_id') && s.includes('r.title AS recording_title')) {
+            let rows = state.recording_markers.map(m => {
+                const rec = state.recordings.get(m.recording_id);
+                return {
+                    ...m,
+                    guild_id: rec?.guild_id,
+                    recording_title: rec?.title || 'Call',
+                    channel_name: rec?.channel_name || 'Voice',
+                    recorded_at: rec?.recorded_at || Date.now()
+                };
+            });
+            if (s.includes('m.pinned = TRUE')) rows = rows.filter(r => r.pinned);
+            return { rows, rowCount: rows.length };
+        }
+        if (s.startsWith('SELECT r.id, r.guild_id, r.title, r.channel_name, r.recorded_at')) {
+            return { rows: [...state.recordings.values()], rowCount: state.recordings.size };
+        }
+        if (s.startsWith('SELECT p.recording_id, p.display_name, p.talk_sec')) {
+            return { rows: state.recording_participants, rowCount: state.recording_participants.length };
+        }
+        if (s.startsWith('SELECT m.id, m.recording_id, m.timestamp_sec')) {
+            return { rows: state.recording_markers, rowCount: state.recording_markers.length };
         }
         if (s.startsWith('SELECT * FROM recordings WHERE id = $1')) {
             const rec = state.recordings.get(params[0]);
@@ -604,13 +641,55 @@ async function runDbAndWebTests() {
         const detailJson = await detailRes.json();
         assert.strictEqual(detailJson.markers.length, 1);
 
-        // Add marker via Web API
+        // Add marker with note + pin to Dashboard via Web API
         const addMRes = await fetch(`${base}/api/recordings/rec_ci_1/markers`, {
             method: 'POST',
             headers: { ...authHeaders, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ timestampSec: 95, label: 'Web Panel bookmark' })
+            body: JSON.stringify({ timestampSec: 95, label: 'Web Panel bookmark', note: 'Follow up with infra team', pinned: true })
         });
         assert.strictEqual(addMRes.status, 201);
+        const createdMarker = await addMRes.json();
+        assert.strictEqual(createdMarker.note, 'Follow up with infra team');
+        assert.strictEqual(createdMarker.pinned, true);
+
+        // Update marker note via PATCH
+        const patchMRes = await fetch(`${base}/api/recordings/rec_ci_1/markers/${createdMarker.id}`, {
+            method: 'PATCH',
+            headers: { ...authHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ note: 'Updated bookmark note' })
+        });
+        assert.strictEqual(patchMRes.status, 200);
+        const patchedMarker = await patchMRes.json();
+        assert.strictEqual(patchedMarker.note, 'Updated bookmark note');
+
+        // Saved bookmarks endpoint returns pinned bookmark
+        const bmRes = await fetch(`${base}/api/bookmarks?pinned=true`, { headers: authHeaders });
+        assert.strictEqual(bmRes.status, 200);
+        const bmJson = await bmRes.json();
+        assert(bmJson.items.some(b => b.id === createdMarker.id && b.note === 'Updated bookmark note'));
+
+        // Call Knowledge Graph endpoint returns connected entities
+        const kgRes = await fetch(`${base}/api/knowledge-graph`, { headers: authHeaders });
+        assert.strictEqual(kgRes.status, 200);
+        const kgJson = await kgRes.json();
+        assert(kgJson.nodes.length >= 4 && kgJson.edges.length >= 3);
+
+        // Recording Editor excerpt clip export (Markdown + JSON)
+        const clipMdRes = await fetch(`${base}/api/recordings/rec_ci_1/clip`, {
+            method: 'POST',
+            headers: { ...authHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ranges: [{ start: 0, end: 40 }], format: 'md', includeTranscript: true, includeBookmarks: true })
+        });
+        assert.strictEqual(clipMdRes.status, 200);
+        assert((await clipMdRes.text()).includes('Let us review the launch plan.'));
+
+        // Verify local Jiggicons vendor bundle and logo serve 200
+        const jiggRes = await fetch(`${base}/vendor/jiggicons/auto.js`);
+        assert.strictEqual(jiggRes.status, 200);
+        assert((await jiggRes.text()).includes('register'));
+        const logoRes = await fetch(`${base}/logo.png`);
+        assert.strictEqual(logoRes.status, 200);
+        assert((await logoRes.arrayBuffer()).byteLength > 100);
 
         // Export HTML via Web API
         const exportRes = await fetch(`${base}/api/recordings/rec_ci_1/export?format=html`, { headers: authHeaders });
@@ -624,9 +703,11 @@ async function runDbAndWebTests() {
             body: JSON.stringify({ language: 'es', settings: { skeletonMaxPerTemplate: 12 } })
         });
         assert.strictEqual(putCfgRes.status, 200);
+        await putCfgRes.json();
         assert.strictEqual((await db.loadGuildConfig('guild_1')).language, 'es');
         assert.strictEqual((await db.loadGuildConfig('guild_1')).settings.skeletonMaxPerTemplate, 12);
     } finally {
+        server.closeAllConnections?.();
         await new Promise(resolve => server.close(resolve));
         auth.resetAuthForTests();
         await db.closePool();

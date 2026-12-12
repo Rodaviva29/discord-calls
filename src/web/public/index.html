@@ -4,18 +4,24 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Discord Calls — Control Panel</title>
+  <link rel="icon" type="image/png" href="/logo.png" />
   <link rel="stylesheet" href="/styles.css" />
+  <script type="module" src="/vendor/jiggicons/auto.js"></script>
 </head>
 <body>
   <!-- Auth Gate -->
   <div id="authScreen" class="auth-screen hidden">
     <div class="auth-card">
-      <pre class="ascii-mini" aria-hidden="true">    .-------.
-  .'  ^   ^  '.
- |=   \___/   =|
-  '._   |   _.'</pre>
-      <h1>Discord Calls</h1>
-      <p class="muted">Sign in with Discord to view recordings and manage servers you administer.</p>
+      <div class="auth-brand">
+        <div class="logo-badge logo-badge-lg">
+          <img src="/logo.png" alt="Discord Calls" class="brand-logo" />
+        </div>
+        <div>
+          <h1>Discord Calls</h1>
+          <p class="muted" style="font-size:12px">Voice &amp; Call Intelligence</p>
+        </div>
+      </div>
+      <p class="muted">Sign in with Discord to view recordings, knowledge graphs, and manage servers you administer.</p>
       <div class="auth-form">
         <button id="discordLoginBtn" type="button" class="btn btn-primary" style="width:100%">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.79 19.79 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
@@ -32,7 +38,12 @@
     <aside class="sidebar">
       <div class="sidebar-top">
         <div class="brand-row">
-          <span class="brand-title">Discord Calls</span>
+          <div class="brand-left">
+            <div class="logo-badge">
+              <img src="/logo.png" alt="Discord Calls" class="brand-logo" />
+            </div>
+            <span class="brand-title">Discord Calls</span>
+          </div>
           <span id="botStatusDot" class="status-dot" title="Bot status"></span>
         </div>
 
@@ -41,19 +52,27 @@
 
         <nav class="nav" aria-label="Primary">
           <button class="nav-item active" data-route="overview" type="button">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+            <jigg-icon name="home" variant="outline" size="18" animate="hover"></jigg-icon>
             <span>Overview</span>
           </button>
           <button class="nav-item" data-route="recordings" type="button">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+            <jigg-icon name="headphones" variant="outline" size="18" animate="hover"></jigg-icon>
             <span>Recordings</span>
           </button>
+          <button class="nav-item" data-route="knowledge" type="button">
+            <jigg-icon name="globe" variant="outline" size="18" animate="hover"></jigg-icon>
+            <span>Knowledge graph</span>
+          </button>
+          <button class="nav-item" data-route="bookmarks" type="button">
+            <jigg-icon name="bookmark" variant="outline" size="18" animate="hover"></jigg-icon>
+            <span>Bookmarks</span>
+          </button>
           <button class="nav-item" data-route="live" type="button">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/></svg>
+            <jigg-icon name="headset" variant="outline" size="18" animate="hover"></jigg-icon>
             <span>Live voice</span>
           </button>
           <button class="nav-item" data-route="settings" type="button">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+            <jigg-icon name="toggle-left" variant="outline" size="18" animate="hover"></jigg-icon>
             <span>Settings</span>
           </button>
         </nav>
@@ -63,8 +82,18 @@
         <div id="userBadge" class="user-badge hidden"></div>
         <div id="botMeta" class="sidebar-meta mono">Connecting</div>
         <div class="sidebar-actions">
-          <button id="themeToggle" class="btn btn-secondary btn-sm" type="button">Light mode</button>
-          <button id="logoutBtn" class="btn btn-secondary btn-sm hidden" type="button">Sign out</button>
+          <button id="themeToggle" class="btn btn-secondary btn-sm" type="button">
+            <jigg-icon name="weather-moon" variant="outline" size="15" animate="hover"></jigg-icon>
+            <span id="themeToggleLabel">Light</span>
+          </button>
+          <button id="soundToggle" class="btn btn-secondary btn-sm" type="button" title="Toggle Jiggicons hover sound">
+            <jigg-icon name="bell" variant="outline" size="15" animate="hover"></jigg-icon>
+            <span id="soundToggleLabel">Muted</span>
+          </button>
+          <button id="logoutBtn" class="btn btn-secondary btn-sm hidden" type="button">
+            <jigg-icon name="door" variant="outline" size="15" animate="hover"></jigg-icon>
+            <span>Sign out</span>
+          </button>
         </div>
       </div>
     </aside>
@@ -88,6 +117,7 @@
     </main>
   </div>
 
+  <script src="/ui.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

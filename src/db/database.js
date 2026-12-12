@@ -155,10 +155,15 @@ async function initDatabase() {
             timestamp_sec INTEGER NOT NULL DEFAULT 0,
             timestamp_str TEXT NOT NULL DEFAULT '00:00',
             label TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            pinned BOOLEAN NOT NULL DEFAULT FALSE,
             marked_by TEXT,
             marked_by_id TEXT,
             created_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
         );
+
+        ALTER TABLE recording_markers ADD COLUMN IF NOT EXISTS note TEXT NOT NULL DEFAULT '';
+        ALTER TABLE recording_markers ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT FALSE;
 
         CREATE INDEX IF NOT EXISTS idx_rec_markers_rec
             ON recording_markers(recording_id);
@@ -548,13 +553,15 @@ async function saveRecording({
         for (const m of markers) {
             await client.query(
                 `INSERT INTO recording_markers (
-                    recording_id, timestamp_sec, timestamp_str, label, marked_by, marked_by_id, created_at
-                ) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+                    recording_id, timestamp_sec, timestamp_str, label, note, pinned, marked_by, marked_by_id, created_at
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
                 [
                     id,
                     Number(m.timestampSec) || 0,
                     m.timestampStr || '00:00',
                     m.label || 'Important moment',
+                    String(m.note || '').slice(0, 1000),
+                    Boolean(m.pinned),
                     m.markedBy || null,
                     m.markedById || null,
                     Number(m.createdAt) || Date.now()
@@ -598,6 +605,9 @@ async function listRecordings({ guildIds = null, guildId = null, search = '', li
     const limitIdx = params.length + 1;
     const offsetIdx = params.length + 2;
 
+    const queryTerm = (search || '').trim();
+    const queryLower = queryTerm.toLowerCase();
+
     const [itemsRes, countRes] = await Promise.all([
         pool.query(
             `SELECT
@@ -607,6 +617,7 @@ async function listRecordings({ guildIds = null, guildId = null, search = '', li
                 r.storage_mode, r.audio_url, r.local_mp3_path, r.ai_provider,
                 r.overall_tone, r.sentiment_score, r.sentiment_positive, r.sentiment_neutral, r.sentiment_concerned,
                 r.participant_count, r.word_count,
+                ${queryTerm ? 'r.segments_json, r.transcript_text,' : ''}
                 (SELECT COUNT(*)::INTEGER FROM recording_markers m WHERE m.recording_id = r.id) AS marker_count
              FROM recordings r
              ${whereSql}
@@ -617,11 +628,40 @@ async function listRecordings({ guildIds = null, guildId = null, search = '', li
         pool.query(`SELECT COUNT(*)::INTEGER AS cnt FROM recordings r ${whereSql}`, params)
     ]);
 
-    const items = itemsRes.rows.map(r => ({
-        ...r,
-        recorded_at: Number(r.recorded_at),
-        size_bytes: Number(r.size_bytes)
-    }));
+    const items = itemsRes.rows.map(r => {
+        const matchedSnippets = [];
+        if (queryLower) {
+            const segs = typeof r.segments_json === 'string'
+                ? JSON.parse(r.segments_json || '[]')
+                : (Array.isArray(r.segments_json) ? r.segments_json : []);
+            for (const seg of segs) {
+                const txt = String(seg.text || '');
+                if (txt.toLowerCase().includes(queryLower) || String(seg.speaker || '').toLowerCase().includes(queryLower)) {
+                    matchedSnippets.push({
+                        start: Math.max(0, Math.floor(Number(seg.start) || 0)),
+                        speaker: seg.speaker || 'Speaker',
+                        text: txt.slice(0, 180)
+                    });
+                    if (matchedSnippets.length >= 3) break;
+                }
+            }
+            if (matchedSnippets.length === 0 && r.transcript_text) {
+                for (const line of String(r.transcript_text).split('\n')) {
+                    if (line.toLowerCase().includes(queryLower)) {
+                        matchedSnippets.push({ start: 0, speaker: '', text: line.trim().slice(0, 180) });
+                        if (matchedSnippets.length >= 3) break;
+                    }
+                }
+            }
+        }
+        const { segments_json: _s, transcript_text: _t, ...rest } = r;
+        return {
+            ...rest,
+            recorded_at: Number(r.recorded_at),
+            size_bytes: Number(r.size_bytes),
+            matchedSnippets
+        };
+    });
 
     return { items, total: countRes.rows[0]?.cnt || 0 };
 }
@@ -656,21 +696,68 @@ async function getRecordingById(id) {
     };
 }
 
-async function addRecordingMarker(recordingId, { timestampSec, timestampStr, label, markedBy = 'Web Panel', markedById = null }) {
+async function addRecordingMarker(recordingId, { timestampSec, timestampStr, label, note = '', pinned = false, markedBy = 'Web Panel', markedById = null }) {
     const pool = getPool();
     const exists = await pool.query('SELECT id FROM recordings WHERE id = $1', [recordingId]);
     if (exists.rowCount === 0) return null;
 
     const now = Date.now();
     const res = await pool.query(
-        `INSERT INTO recording_markers (recording_id, timestamp_sec, timestamp_str, label, marked_by, marked_by_id, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+        `INSERT INTO recording_markers (recording_id, timestamp_sec, timestamp_str, label, note, pinned, marked_by, marked_by_id, created_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
          RETURNING *`,
-        [recordingId, Math.max(0, Math.round(timestampSec)), timestampStr, label.trim().slice(0, 200), markedBy, markedById, now]
+        [
+            recordingId,
+            Math.max(0, Math.round(timestampSec)),
+            timestampStr,
+            label.trim().slice(0, 200),
+            String(note || '').trim().slice(0, 1000),
+            Boolean(pinned),
+            markedBy,
+            markedById,
+            now
+        ]
     );
 
     const row = res.rows[0];
-    return row ? { ...row, created_at: Number(row.created_at) } : null;
+    return row ? { ...row, note: row.note || '', pinned: Boolean(row.pinned), created_at: Number(row.created_at) } : null;
+}
+
+async function updateRecordingMarker(recordingId, markerId, patch = {}) {
+    const pool = getPool();
+    const sets = [];
+    const params = [];
+
+    if (patch.label !== undefined) {
+        params.push(String(patch.label).trim().slice(0, 200) || 'Important moment');
+        sets.push(`label = $${params.length}`);
+    }
+    if (patch.note !== undefined) {
+        params.push(String(patch.note || '').trim().slice(0, 1000));
+        sets.push(`note = $${params.length}`);
+    }
+    if (patch.pinned !== undefined) {
+        params.push(Boolean(patch.pinned));
+        sets.push(`pinned = $${params.length}`);
+    }
+    if (patch.timestampSec !== undefined && patch.timestampStr !== undefined) {
+        params.push(Math.max(0, Math.round(Number(patch.timestampSec) || 0)));
+        sets.push(`timestamp_sec = $${params.length}`);
+        params.push(String(patch.timestampStr));
+        sets.push(`timestamp_str = $${params.length}`);
+    }
+
+    if (sets.length === 0) return null;
+
+    params.push(markerId, recordingId);
+    const res = await pool.query(
+        `UPDATE recording_markers SET ${sets.join(', ')}
+         WHERE id = $${params.length - 1} AND recording_id = $${params.length}
+         RETURNING *`,
+        params
+    );
+    const row = res.rows[0];
+    return row ? { ...row, note: row.note || '', pinned: Boolean(row.pinned), created_at: Number(row.created_at) } : null;
 }
 
 async function deleteRecordingMarker(recordingId, markerId) {
@@ -680,6 +767,238 @@ async function deleteRecordingMarker(recordingId, markerId) {
         [markerId, recordingId]
     );
     return res.rowCount > 0;
+}
+
+async function listBookmarks({ guildIds = null, guildId = null, pinnedOnly = false, search = '', limit = 100 } = {}) {
+    const pool = getPool();
+    const where = [];
+    const params = [];
+
+    if (guildId) {
+        params.push(guildId);
+        where.push(`r.guild_id = $${params.length}`);
+    } else if (Array.isArray(guildIds)) {
+        if (guildIds.length === 0) return { items: [] };
+        params.push(guildIds);
+        where.push(`r.guild_id = ANY($${params.length}::text[])`);
+    }
+
+    if (pinnedOnly) {
+        where.push('m.pinned = TRUE');
+    }
+
+    if (search && search.trim()) {
+        params.push(`%${search.trim()}%`);
+        const p = `$${params.length}`;
+        where.push(`(m.label ILIKE ${p} OR m.note ILIKE ${p} OR r.title ILIKE ${p})`);
+    }
+
+    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    params.push(limit);
+
+    const res = await pool.query(
+        `SELECT
+            m.id, m.recording_id, m.timestamp_sec, m.timestamp_str, m.label,
+            COALESCE(m.note, '') AS note, COALESCE(m.pinned, FALSE) AS pinned,
+            m.marked_by, m.marked_by_id, m.created_at::BIGINT AS created_at,
+            r.guild_id, r.title AS recording_title, r.channel_name, r.recorded_at::BIGINT AS recorded_at
+         FROM recording_markers m
+         INNER JOIN recordings r ON r.id = m.recording_id
+         ${whereSql}
+         ORDER BY m.pinned DESC, m.created_at DESC
+         LIMIT $${params.length}`,
+        params
+    );
+
+    return {
+        items: res.rows.map(row => ({
+            ...row,
+            pinned: Boolean(row.pinned),
+            created_at: Number(row.created_at),
+            recorded_at: Number(row.recorded_at)
+        }))
+    };
+}
+
+async function getKnowledgeGraph({ guildIds = null, guildId = null } = {}) {
+    const pool = getPool();
+    const params = [];
+    let whereSql = '';
+
+    if (guildId) {
+        params.push(guildId);
+        whereSql = 'WHERE r.guild_id = $1';
+    } else if (Array.isArray(guildIds)) {
+        if (guildIds.length === 0) {
+            return { nodes: [], edges: [], stats: { calls: 0, speakers: 0, topics: 0, decisions: 0, bookmarks: 0 } };
+        }
+        params.push(guildIds);
+        whereSql = 'WHERE r.guild_id = ANY($1::text[])';
+    }
+
+    const [recsRes, partsRes, marksRes] = await Promise.all([
+        pool.query(
+            `SELECT r.id, r.guild_id, r.title, r.channel_name, r.recorded_at::BIGINT AS recorded_at,
+                    r.duration_str, r.overall_tone, r.sentiment_score, r.analysis_json
+             FROM recordings r
+             ${whereSql}
+             ORDER BY r.recorded_at DESC
+             LIMIT 40`,
+            params
+        ),
+        pool.query(
+            `SELECT p.recording_id, p.display_name, p.talk_sec, p.role, p.tone
+             FROM recording_participants p
+             INNER JOIN recordings r ON r.id = p.recording_id
+             ${whereSql}`,
+            params
+        ),
+        pool.query(
+            `SELECT m.id, m.recording_id, m.timestamp_sec, m.timestamp_str, m.label,
+                    COALESCE(m.note, '') AS note, COALESCE(m.pinned, FALSE) AS pinned, m.marked_by
+             FROM recording_markers m
+             INNER JOIN recordings r ON r.id = m.recording_id
+             ${whereSql}`,
+            params
+        )
+    ]);
+
+    const nodesMap = new Map();
+    const edges = [];
+    const edgeSeen = new Set();
+
+    function addNode(node) {
+        if (!nodesMap.has(node.id)) {
+            nodesMap.set(node.id, { ...node, weight: node.weight || 1, calls: node.calls || [] });
+        } else {
+            const existing = nodesMap.get(node.id);
+            existing.weight += (node.weight || 1);
+            if (node.calls) {
+                for (const c of node.calls) {
+                    if (!existing.calls.some(x => x.id === c.id)) existing.calls.push(c);
+                }
+            }
+        }
+    }
+
+    function addEdge(source, target, relation) {
+        const key = `${source}->${target}:${relation}`;
+        if (edgeSeen.has(key) || source === target) return;
+        edgeSeen.add(key);
+        edges.push({ source, target, relation });
+    }
+
+    const recMap = new Map();
+    for (const r of recsRes.rows) {
+        const callNodeId = `call:${r.id}`;
+        const callRef = { id: r.id, title: r.title, date: Number(r.recorded_at) };
+        recMap.set(r.id, callRef);
+
+        const analysis = typeof r.analysis_json === 'string'
+            ? JSON.parse(r.analysis_json || '{}')
+            : (r.analysis_json || {});
+
+        addNode({
+            id: callNodeId,
+            type: 'call',
+            label: r.title,
+            meta: `#${r.channel_name || 'voice'} · ${r.duration_str} · ${r.sentiment_score}/100`,
+            recordingId: r.id,
+            weight: 3,
+            calls: [callRef]
+        });
+
+        for (const t of analysis.topics || []) {
+            if (!t?.name) continue;
+            const norm = t.name.trim().toLowerCase();
+            const topicId = `topic:${norm}`;
+            addNode({
+                id: topicId,
+                type: 'topic',
+                label: t.name.trim(),
+                meta: t.tag || t.timeRange || 'Topic',
+                summary: t.summary || '',
+                weight: 2,
+                calls: [callRef]
+            });
+            addEdge(callNodeId, topicId, 'discussed');
+        }
+
+        for (let i = 0; i < (analysis.decisions || []).length; i++) {
+            const d = analysis.decisions[i];
+            if (!d?.decision) continue;
+            const decId = `decision:${r.id}:${i}`;
+            addNode({
+                id: decId,
+                type: 'decision',
+                label: d.decision.trim().slice(0, 72),
+                meta: `${d.owner || 'Team'}${d.timestamp ? ` · ${d.timestamp}` : ''}`,
+                summary: d.context || d.decision,
+                recordingId: r.id,
+                weight: 1.5,
+                calls: [callRef]
+            });
+            addEdge(callNodeId, decId, 'decided');
+            if (d.owner && d.owner.toLowerCase() !== 'team') {
+                const spId = `speaker:${d.owner.trim().toLowerCase()}`;
+                addNode({ id: spId, type: 'speaker', label: d.owner.trim(), meta: 'Decision owner', weight: 1, calls: [callRef] });
+                addEdge(spId, decId, 'owns');
+            }
+        }
+    }
+
+    for (const p of partsRes.rows) {
+        const callRef = recMap.get(p.recording_id);
+        if (!callRef || !p.display_name) continue;
+        const spId = `speaker:${p.display_name.trim().toLowerCase()}`;
+        addNode({
+            id: spId,
+            type: 'speaker',
+            label: p.display_name.trim(),
+            meta: p.role || p.tone || 'Participant',
+            weight: Math.max(1, Math.round((Number(p.talk_sec) || 60) / 180)),
+            calls: [callRef]
+        });
+        addEdge(spId, `call:${p.recording_id}`, 'spoke_in');
+    }
+
+    for (const m of marksRes.rows) {
+        const callRef = recMap.get(m.recording_id);
+        if (!callRef) continue;
+        const bmId = `bookmark:${m.id}`;
+        addNode({
+            id: bmId,
+            type: 'bookmark',
+            label: m.label,
+            meta: `${m.timestamp_str}${m.pinned ? ' · Saved' : ''}`,
+            summary: m.note || '',
+            recordingId: m.recording_id,
+            timestampSec: m.timestamp_sec,
+            pinned: Boolean(m.pinned),
+            weight: m.pinned ? 2 : 1,
+            calls: [callRef]
+        });
+        addEdge(`call:${m.recording_id}`, bmId, 'bookmarked');
+        if (m.marked_by) {
+            const spId = `speaker:${m.marked_by.trim().toLowerCase()}`;
+            if (nodesMap.has(spId)) addEdge(spId, bmId, 'marked');
+        }
+    }
+
+    const nodes = [...nodesMap.values()];
+    const countType = (type) => nodes.filter(n => n.type === type).length;
+
+    return {
+        nodes,
+        edges,
+        stats: {
+            calls: countType('call'),
+            speakers: countType('speaker'),
+            topics: countType('topic'),
+            decisions: countType('decision'),
+            bookmarks: countType('bookmark')
+        }
+    };
 }
 
 async function deleteRecording(id) {
@@ -842,7 +1161,10 @@ module.exports = {
     listRecordings,
     getRecordingById,
     addRecordingMarker,
+    updateRecordingMarker,
     deleteRecordingMarker,
+    listBookmarks,
+    getKnowledgeGraph,
     deleteRecording,
     logVoiceEvent,
     getAnalytics

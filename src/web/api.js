@@ -1,5 +1,7 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const { spawn } = require('child_process');
 const { ChannelType } = require('discord.js');
 const db = require('../db/database');
 const { getBaseRecordingsDir, sanitizeFolderName } = require('../utils/recordingStorage');
@@ -11,6 +13,72 @@ const { generateHtmlReport } = require('../utils/reportGenerator');
 const { getOfficeLockState, toggleOfficeLock, renameOffice, setOfficeLimit } = require('../utils/officeHelpers');
 const { SUPPORTED_LOCALES } = require('../utils/i18n');
 const auth = require('./auth');
+
+function trimAudioWithFfmpeg(inputPath, outputPath, ranges) {
+    const ffmpegPath = require('ffmpeg-static');
+    return new Promise((resolve, reject) => {
+        let args;
+        if (ranges.length === 1) {
+            const { start, end } = ranges[0];
+            args = [
+                '-y',
+                '-ss', String(start),
+                '-to', String(end),
+                '-i', inputPath,
+                '-c:a', 'libmp3lame',
+                '-q:a', '3',
+                outputPath
+            ];
+        } else {
+            const filters = ranges.map((r, i) =>
+                `[0:a]atrim=start=${r.start}:end=${r.end},asetpts=PTS-STARTPTS[a${i}]`
+            );
+            const concatInputs = ranges.map((_, i) => `[a${i}]`).join('');
+            const filterComplex = `${filters.join(';')};${concatInputs}concat=n=${ranges.length}:v=0:a=1[out]`;
+            args = [
+                '-y',
+                '-i', inputPath,
+                '-filter_complex', filterComplex,
+                '-map', '[out]',
+                '-c:a', 'libmp3lame',
+                '-q:a', '3',
+                outputPath
+            ];
+        }
+
+        const ff = spawn(ffmpegPath, args);
+        let stderr = '';
+        ff.stderr.on('data', d => { stderr += d.toString(); });
+        ff.on('error', reject);
+        ff.on('close', (code) => {
+            if (code === 0 && fs.existsSync(outputPath)) return resolve(outputPath);
+            reject(new Error(`ffmpeg exited with code ${code}: ${stderr.slice(-240)}`));
+        });
+    });
+}
+
+function normalizeClipRanges(rawRanges, maxDurSec) {
+    const cap = Math.max(1, Number(maxDurSec) || 3600);
+    const list = Array.isArray(rawRanges) ? rawRanges : [];
+    const cleaned = [];
+    for (const r of list) {
+        const start = Math.max(0, Math.min(cap - 0.5, Number(r?.start) || 0));
+        const end = Math.max(start + 1, Math.min(cap, Number(r?.end) || cap));
+        if (end > start) cleaned.push({ start: Number(start.toFixed(2)), end: Number(end.toFixed(2)) });
+    }
+    cleaned.sort((a, b) => a.start - b.start);
+    return cleaned.slice(0, 12);
+}
+
+function inRanges(sec, ranges) {
+    return ranges.some(r => sec >= r.start && sec <= r.end);
+}
+
+function segmentOverlapsRanges(seg, ranges) {
+    const s = Number(seg.start) || 0;
+    const e = Math.max(s + 0.5, Number(seg.end) || s + 0.5);
+    return ranges.some(r => e >= r.start && s <= r.end);
+}
 
 function sendJson(res, status, data, extraHeaders = {}) {
     const body = JSON.stringify(data);
@@ -214,6 +282,38 @@ async function handleApiRequest(req, res, urlObj, client) {
         return sendJson(res, 200, analytics);
     }
 
+    // ---- Saved / All Bookmarks ----
+    if (pathname === '/api/bookmarks' && method === 'GET') {
+        const requestedGuildId = urlObj.searchParams.get('guildId') || null;
+        if (requestedGuildId && !auth.canAccessGuild(allowedGuildIds, requestedGuildId)) {
+            return sendJson(res, 403, { error: 'Forbidden: you do not manage this server' });
+        }
+        const pinnedOnly = (urlObj.searchParams.get('pinned') || '').toLowerCase() === 'true';
+        const search = urlObj.searchParams.get('search') || '';
+        const limit = Math.min(200, Math.max(1, Number.parseInt(urlObj.searchParams.get('limit') || '100', 10) || 100));
+        const data = await db.listBookmarks({
+            guildIds: allowedGuildIds,
+            guildId: requestedGuildId,
+            pinnedOnly,
+            search,
+            limit
+        });
+        return sendJson(res, 200, data);
+    }
+
+    // ---- Cross-Call Knowledge Graph ----
+    if (pathname === '/api/knowledge-graph' && method === 'GET') {
+        const requestedGuildId = urlObj.searchParams.get('guildId') || null;
+        if (requestedGuildId && !auth.canAccessGuild(allowedGuildIds, requestedGuildId)) {
+            return sendJson(res, 403, { error: 'Forbidden: you do not manage this server' });
+        }
+        const graph = await db.getKnowledgeGraph({
+            guildIds: allowedGuildIds,
+            guildId: requestedGuildId
+        });
+        return sendJson(res, 200, graph);
+    }
+
     // ---- Recordings List ----
     if (pathname === '/api/recordings' && method === 'GET') {
         const requestedGuildId = urlObj.searchParams.get('guildId') || null;
@@ -324,6 +424,172 @@ async function handleApiRequest(req, res, urlObj, client) {
             return res.end(html);
         }
 
+        if (sub === 'clip' && method === 'POST') {
+            try {
+                const body = await readJsonBody(req);
+                const ranges = normalizeClipRanges(body.ranges, rec.duration_sec || 60);
+                if (ranges.length === 0) {
+                    return sendJson(res, 400, { error: 'At least one valid time range is required' });
+                }
+
+                const fmt = String(body.format || 'mp3').toLowerCase();
+                const includeTranscript = body.includeTranscript !== false;
+                const includeBookmarks = body.includeBookmarks !== false;
+                const includeSummary = body.includeSummary !== false;
+                const clipTitle = String(body.title || `${rec.title} (Excerpt)`).trim().slice(0, 120);
+                const slug = rec.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+                const rangeSummary = ranges.map(r => `${formatTimestamp(r.start)}–${formatTimestamp(r.end)}`).join(', ');
+                const totalClipSec = Math.round(ranges.reduce((acc, r) => acc + (r.end - r.start), 0));
+
+                const filteredSegments = (rec.segments || []).filter(seg => segmentOverlapsRanges(seg, ranges));
+                const filteredMarkers = includeBookmarks
+                    ? (rec.markers || []).filter(m => inRanges(Number(m.timestamp_sec) || 0, ranges))
+                    : [];
+                const filteredTranscript = filteredSegments.length > 0
+                    ? filteredSegments.map(s => `[${formatTimestamp(s.start)}] ${s.speaker || 'Speaker'}: ${s.text}`).join('\n')
+                    : '';
+
+                if (fmt === 'mp3') {
+                    let sourcePath = null;
+                    let tempDownload = null;
+                    if (rec.local_mp3_path) {
+                        const candidate = path.resolve(getBaseRecordingsDir(), rec.local_mp3_path);
+                        if (candidate.startsWith(getBaseRecordingsDir()) && fs.existsSync(candidate)) {
+                            sourcePath = candidate;
+                        }
+                    }
+                    if (!sourcePath && rec.audio_url) {
+                        const dlRes = await fetch(rec.audio_url);
+                        if (dlRes.ok) {
+                            tempDownload = path.join(os.tmpdir(), `dc_src_${Date.now()}_${Math.random().toString(36).slice(2)}.mp3`);
+                            fs.writeFileSync(tempDownload, Buffer.from(await dlRes.arrayBuffer()));
+                            sourcePath = tempDownload;
+                        }
+                    }
+                    if (!sourcePath) {
+                        return sendJson(res, 404, { error: 'No audio file available for MP3 export. Choose Markdown, Text, HTML, or JSON excerpt instead.' });
+                    }
+
+                    const outPath = path.join(os.tmpdir(), `dc_clip_${Date.now()}_${Math.random().toString(36).slice(2)}.mp3`);
+                    try {
+                        await trimAudioWithFfmpeg(sourcePath, outPath, ranges);
+                        const buf = fs.readFileSync(outPath);
+                        res.writeHead(200, {
+                            'Content-Type': 'audio/mpeg',
+                            'Content-Length': buf.length,
+                            'Content-Disposition': `attachment; filename="${slug}-clip.mp3"`
+                        });
+                        return res.end(buf);
+                    } finally {
+                        try { if (fs.existsSync(outPath)) fs.unlinkSync(outPath); } catch {}
+                        try { if (tempDownload && fs.existsSync(tempDownload)) fs.unlinkSync(tempDownload); } catch {}
+                    }
+                }
+
+                if (fmt === 'json') {
+                    const payload = {
+                        recordingId: rec.id,
+                        title: clipTitle,
+                        ranges,
+                        totalClipSec,
+                        ...(includeSummary ? { overview: rec.overview, analysis: rec.analysis } : {}),
+                        ...(includeBookmarks ? { markers: filteredMarkers } : {}),
+                        ...(includeTranscript ? { segments: filteredSegments, transcript: filteredTranscript } : {})
+                    };
+                    const jsonStr = JSON.stringify(payload, null, 2);
+                    res.writeHead(200, {
+                        'Content-Type': 'application/json; charset=utf-8',
+                        'Content-Disposition': `attachment; filename="${slug}-clip.json"`
+                    });
+                    return res.end(jsonStr);
+                }
+
+                if (fmt === 'txt') {
+                    const lines = [
+                        clipTitle,
+                        `Ranges: ${rangeSummary} (${formatTimestamp(totalClipSec)})`,
+                        `Channel: #${rec.channel_name || 'Voice Channel'}`,
+                        ''
+                    ];
+                    if (includeSummary && rec.overview) {
+                        lines.push('--- Summary ---', rec.overview, '');
+                    }
+                    if (includeBookmarks && filteredMarkers.length > 0) {
+                        lines.push('--- Bookmarks ---');
+                        for (const m of filteredMarkers) {
+                            lines.push(`[${m.timestamp_str}] ${m.label}${m.note ? ` — ${m.note}` : ''}`);
+                        }
+                        lines.push('');
+                    }
+                    if (includeTranscript) {
+                        lines.push('--- Transcript Excerpt ---', filteredTranscript || '(No transcript lines in selected range)');
+                    }
+                    res.writeHead(200, {
+                        'Content-Type': 'text/plain; charset=utf-8',
+                        'Content-Disposition': `attachment; filename="${slug}-clip.txt"`
+                    });
+                    return res.end(lines.join('\n'));
+                }
+
+                if (fmt === 'md') {
+                    const parts = [
+                        `# ${clipTitle}`,
+                        '',
+                        `- **Selected Ranges:** ${rangeSummary}`,
+                        `- **Excerpt Duration:** ${formatTimestamp(totalClipSec)}`,
+                        `- **Channel:** #${rec.channel_name || 'Voice Channel'}`
+                    ];
+                    if (includeSummary && rec.overview) {
+                        parts.push('', '## Overview', rec.overview);
+                    }
+                    if (includeBookmarks && filteredMarkers.length > 0) {
+                        parts.push('', '## Bookmarks in Excerpt');
+                        for (const m of filteredMarkers) {
+                            parts.push(`- \`${m.timestamp_str}\` **${m.label}**${m.note ? ` — ${m.note}` : ''}`);
+                        }
+                    }
+                    if (includeTranscript) {
+                        parts.push('', '## Transcript Excerpt', '', filteredTranscript || '*No transcript segments inside the selected range.*');
+                    }
+                    res.writeHead(200, {
+                        'Content-Type': 'text/markdown; charset=utf-8',
+                        'Content-Disposition': `attachment; filename="${slug}-clip.md"`
+                    });
+                    return res.end(parts.join('\n') + '\n');
+                }
+
+                // HTML excerpt report
+                const guildName = client?.guilds?.cache?.get(rec.guild_id)?.name || rec.guild_id;
+                const html = generateHtmlReport({
+                    analysis: includeSummary ? { ...(rec.analysis || {}), title: clipTitle } : { title: clipTitle, overview: `Excerpt (${rangeSummary})` },
+                    segments: includeTranscript ? filteredSegments : [],
+                    transcript: includeTranscript ? filteredTranscript : '',
+                    participantNames: [...new Set(filteredSegments.map(s => s.speaker).filter(Boolean))],
+                    durationStr: formatTimestamp(totalClipSec),
+                    durationSec: Math.max(1, totalClipSec),
+                    channelName: rec.channel_name || 'Voice Channel',
+                    guildName,
+                    recordedAt: new Date(rec.recorded_at),
+                    markers: filteredMarkers.map(m => ({
+                        timestampSec: m.timestamp_sec,
+                        timestampStr: m.timestamp_str,
+                        label: m.note ? `${m.label} — ${m.note}` : m.label,
+                        markedBy: m.marked_by
+                    })),
+                    pauseCount: 0,
+                    audioUrl: rec.audio_url || null,
+                    providerName: rec.ai_provider || ''
+                });
+                res.writeHead(200, {
+                    'Content-Type': 'text/html; charset=utf-8',
+                    'Content-Disposition': `attachment; filename="${slug}-clip.html"`
+                });
+                return res.end(html);
+            } catch (err) {
+                return sendJson(res, 400, { error: err.message });
+            }
+        }
+
         if (sub === 'markers' && method === 'POST') {
             try {
                 const body = await readJsonBody(req);
@@ -335,11 +601,33 @@ async function handleApiRequest(req, res, urlObj, client) {
                     timestampSec,
                     timestampStr: formatTimestamp(timestampSec),
                     label,
+                    note: String(body.note || '').trim(),
+                    pinned: Boolean(body.pinned),
                     markedBy: authorName.slice(0, 64),
                     markedById: session.discordUserId || null
                 });
                 if (!created) return sendJson(res, 404, { error: 'Recording not found' });
                 return sendJson(res, 201, created);
+            } catch (err) {
+                return sendJson(res, 400, { error: err.message });
+            }
+        }
+
+        if (sub === 'markers' && subId && method === 'PATCH') {
+            try {
+                const body = await readJsonBody(req);
+                const patch = {};
+                if (body.label !== undefined) patch.label = body.label;
+                if (body.note !== undefined) patch.note = body.note;
+                if (body.pinned !== undefined) patch.pinned = Boolean(body.pinned);
+                if (body.timestampSec !== undefined) {
+                    const sec = Math.max(0, Number(body.timestampSec) || 0);
+                    patch.timestampSec = sec;
+                    patch.timestampStr = formatTimestamp(sec);
+                }
+                const updated = await db.updateRecordingMarker(recId, Number(subId), patch);
+                if (!updated) return sendJson(res, 404, { error: 'Marker not found' });
+                return sendJson(res, 200, updated);
             } catch (err) {
                 return sendJson(res, 400, { error: err.message });
             }
@@ -672,10 +960,20 @@ async function handleApiRequest(req, res, urlObj, client) {
                 if (body.action === 'mark') {
                     const m = recorder.addMarker({
                         label: body.label || '',
+                        note: body.note || '',
+                        pinned: Boolean(body.pinned),
                         userId: session.discordUserId || null,
                         displayName: session.user?.name || 'Web Panel'
                     });
                     return sendJson(res, m ? 201 : 400, m || { error: 'No active recording' });
+                }
+                if (body.action === 'update_mark') {
+                    const m = recorder.updateMarker(Number(body.index), {
+                        label: body.label,
+                        note: body.note,
+                        pinned: body.pinned
+                    });
+                    return sendJson(res, m ? 200 : 400, m || { error: 'Live marker not found' });
                 }
                 if (body.action === 'stop') {
                     if (!recorder.isRecording()) return sendJson(res, 400, { error: 'No active recording' });

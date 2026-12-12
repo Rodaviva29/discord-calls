@@ -1,27 +1,26 @@
 (function () {
+  const UI = window.DCUI;
   const SERIES = ['var(--series-1)', 'var(--series-2)', 'var(--series-3)', 'var(--series-4)', 'var(--series-5)', 'var(--series-6)'];
 
   const state = {
     route: 'overview',
     selectedRecordingId: null,
+    selectedRecordingTab: 'report', // 'report' | 'graph' | 'editor'
+    pendingSeekSec: null,
+    pendingSearchQuery: '',
     selectedGuildId: '',
     guilds: [],
     status: null,
     chartMetric: 'recordings',
     chartDays: 30,
-    recSearch: ''
+    recSearch: '',
+    bmSearch: '',
+    bmPinnedOnly: false
   };
 
+  let livePollTimer = null;
   const $ = (id) => document.getElementById(id);
-
-  function esc(val) {
-    return String(val ?? '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
-  }
+  const esc = UI.esc;
 
   function fmtSec(sec) {
     const s = Math.max(0, Math.floor(sec || 0));
@@ -30,6 +29,26 @@
     const r = s % 60;
     if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
     return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+  }
+
+  function parseTimeInput(raw, fallback = 0) {
+    const str = String(raw ?? '').trim();
+    if (!str) return fallback;
+    if (/^\d+(\.\d+)?$/.test(str)) return Math.max(0, Math.floor(Number(str)));
+    const parts = str.split(':').map(Number);
+    if (parts.some(n => !Number.isFinite(n) || n < 0)) return fallback;
+    if (parts.length === 2) return parts[0] * 60 + parts[1];
+    if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    return fallback;
+  }
+
+  function parseTimeRangeStr(str, maxDur) {
+    if (!str) return null;
+    const parts = String(str).split(/[-–—]/).map(s => s.trim());
+    if (parts.length < 2) return null;
+    const start = parseTimeInput(parts[0], 0);
+    const end = Math.min(maxDur, parseTimeInput(parts[1], Math.min(maxDur, start + 60)));
+    return end > start ? { start, end } : null;
   }
 
   function fmtHours(sec) {
@@ -42,6 +61,13 @@
 
   function fmtDate(ms) {
     return new Date(ms).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' });
+  }
+
+  function stopLivePolling() {
+    if (livePollTimer) {
+      clearInterval(livePollTimer);
+      livePollTimer = null;
+    }
   }
 
   let toastTimer = null;
@@ -70,6 +96,7 @@
   }
 
   function showAuth(message = '') {
+    stopLivePolling();
     $('appShell').classList.add('hidden');
     $('authScreen').classList.remove('hidden');
     if (message) {
@@ -100,12 +127,24 @@
 
   // ---- Navigation & Hash Routing ----
   function parseHash() {
-    const raw = (location.hash || '#/overview').replace(/^#\/?/, '');
-    const parts = raw.split('/').filter(Boolean);
+    const rawFull = (location.hash || '#/overview').replace(/^#\/?/, '');
+    const [pathPart, queryPart] = rawFull.split('?');
+    const qs = new URLSearchParams(queryPart || '');
+    const parts = pathPart.split('/').filter(Boolean);
+
+    state.pendingSeekSec = qs.has('t') ? Math.max(0, Number(qs.get('t')) || 0) : null;
+    state.pendingSearchQuery = qs.get('q') || '';
+
     if (parts[0] === 'recordings' && parts[1]) {
+      const nextId = decodeURIComponent(parts[1]);
+      if (state.selectedRecordingId !== nextId) {
+        state.selectedRecordingTab = qs.get('tab') || 'report';
+      } else if (qs.get('tab')) {
+        state.selectedRecordingTab = qs.get('tab');
+      }
       state.route = 'recording-detail';
-      state.selectedRecordingId = decodeURIComponent(parts[1]);
-    } else if (['overview', 'recordings', 'live', 'settings'].includes(parts[0])) {
+      state.selectedRecordingId = nextId;
+    } else if (['overview', 'recordings', 'knowledge', 'bookmarks', 'live', 'settings'].includes(parts[0])) {
       state.route = parts[0];
       state.selectedRecordingId = null;
     } else {
@@ -114,11 +153,22 @@
     }
   }
 
-  function navigate(route, recId = null) {
-    if (route === 'recording-detail' && recId) {
-      location.hash = `#/recordings/${encodeURIComponent(recId)}`;
+  function navigate(route, recId = null, params = null) {
+    let hash = route === 'recording-detail' && recId
+      ? `#/recordings/${encodeURIComponent(recId)}`
+      : `#/${route}`;
+    if (params) {
+      const qs = new URLSearchParams();
+      for (const [k, v] of Object.entries(params)) {
+        if (v !== null && v !== undefined && v !== '') qs.set(k, String(v));
+      }
+      const str = qs.toString();
+      if (str) hash += `?${str}`;
+    }
+    if (location.hash === hash) {
+      renderCurrentRoute();
     } else {
-      location.hash = `#/${route}`;
+      location.hash = hash;
     }
   }
 
@@ -147,6 +197,7 @@
       state.selectedGuildId = state.guilds[0].id;
       select.value = state.selectedGuildId;
     }
+    UI.enhanceSelect(select);
   }
 
   // ---- SVG Charts ----
@@ -265,13 +316,104 @@
     return `<svg viewBox="0 0 ${w} ${h}" class="svg-chart">${grid}${bars}${pins}${ticks}</svg>`;
   }
 
+  function buildSingleCallGraphData(rec) {
+    const analysis = rec.analysis || {};
+    const nodes = [];
+    const edges = [];
+    const seen = new Set();
+
+    const callId = `call:${rec.id}`;
+    nodes.push({
+      id: callId,
+      type: 'call',
+      label: rec.title,
+      meta: `#${rec.channel_name || 'voice'} · ${rec.duration_str}`,
+      summary: rec.overview || '',
+      weight: 4
+    });
+    seen.add(callId);
+
+    for (const p of rec.participants || []) {
+      const id = `speaker:${p.display_name.toLowerCase()}`;
+      if (!seen.has(id)) {
+        seen.add(id);
+        nodes.push({
+          id,
+          type: 'speaker',
+          label: p.display_name,
+          meta: `${p.share_pct}% share · ${fmtSec(p.talk_sec)}${p.role ? ` · ${p.role}` : ''}`,
+          summary: p.summary || '',
+          weight: Math.max(1, Math.round((p.share_pct || 20) / 15))
+        });
+      }
+      edges.push({ source: id, target: callId, relation: 'spoke_in' });
+    }
+
+    for (const tp of analysis.topics || []) {
+      if (!tp?.name) continue;
+      const id = `topic:${tp.name.toLowerCase()}`;
+      if (!seen.has(id)) {
+        seen.add(id);
+        nodes.push({
+          id,
+          type: 'topic',
+          label: tp.name,
+          meta: `${tp.timeRange || ''}${tp.tag ? ` · ${tp.tag}` : ''}`.replace(/^ · /, ''),
+          summary: tp.summary || '',
+          weight: 2
+        });
+      }
+      edges.push({ source: callId, target: id, relation: 'discussed' });
+    }
+
+    (analysis.decisions || []).forEach((d, idx) => {
+      if (!d?.decision) return;
+      const id = `decision:${idx}`;
+      nodes.push({
+        id,
+        type: 'decision',
+        label: d.decision,
+        meta: `${d.owner || 'Team'}${d.timestamp ? ` · ${d.timestamp}` : ''}`,
+        summary: d.context || '',
+        weight: 2
+      });
+      edges.push({ source: callId, target: id, relation: 'decided' });
+      if (d.owner) {
+        const spId = `speaker:${d.owner.toLowerCase()}`;
+        if (seen.has(spId)) edges.push({ source: spId, target: id, relation: 'owns' });
+      }
+    });
+
+    for (const m of rec.markers || []) {
+      const id = `bookmark:${m.id}`;
+      nodes.push({
+        id,
+        type: 'bookmark',
+        label: m.label,
+        meta: `${m.timestamp_str}${m.pinned ? ' · Saved' : ''}`,
+        summary: m.note || '',
+        recordingId: rec.id,
+        timestampSec: m.timestamp_sec,
+        weight: m.pinned ? 2 : 1
+      });
+      edges.push({ source: callId, target: id, relation: 'bookmarked' });
+      if (m.marked_by) {
+        const spId = `speaker:${m.marked_by.toLowerCase()}`;
+        if (seen.has(spId)) edges.push({ source: spId, target: id, relation: 'marked' });
+      }
+    }
+
+    return { nodes, edges };
+  }
+
   // ---- View: Overview ----
   async function renderOverview() {
     const gid = state.selectedGuildId;
     const qs = `?${gid ? `guildId=${encodeURIComponent(gid)}&` : ''}days=${state.chartDays}`;
-    const [analytics, recentRecs] = await Promise.all([
+    const [analytics, recentRecs, savedBms] = await Promise.all([
       api(`/api/analytics${qs}`),
-      api(`/api/recordings?${gid ? `guildId=${encodeURIComponent(gid)}&` : ''}limit=5`)
+      api(`/api/recordings?${gid ? `guildId=${encodeURIComponent(gid)}&` : ''}limit=5`),
+      api(`/api/bookmarks?${gid ? `guildId=${encodeURIComponent(gid)}&` : ''}pinned=true&limit=6`)
     ]);
 
     const s = analytics.summary;
@@ -280,13 +422,14 @@
     const liveBannerHtml = activeRecs.map(r => `
       <div class="live-banner">
         <div>
-          <div class="item-title">${r.paused ? 'Recording paused' : 'Recording live'} · #${esc(r.channelName)}</div>
-          <div class="page-sub mono">${esc(r.guildName)} · ${esc(r.durationStr)} · ${r.participants} participant(s) · ${r.markers} marker(s)</div>
+          <div class="item-title head-with-icon">${UI.icon('radio', { size: 16 })}<span>${r.paused ? 'Recording paused' : 'Recording live'} · #${esc(r.channelName)}</span></div>
+          <div class="page-sub mono">${esc(r.guildName)} · ${esc(r.durationStr)} · ${r.participants} participant(s) · ${r.markers} live bookmark(s)</div>
         </div>
         <div class="row-gap">
-          <button class="btn btn-secondary btn-sm" data-live-rec="${esc(r.guildId)}" data-act="${r.paused ? 'resume' : 'pause'}">${r.paused ? 'Resume' : 'Pause'}</button>
-          <button class="btn btn-secondary btn-sm" data-live-rec="${esc(r.guildId)}" data-act="mark">Mark</button>
-          <button class="btn btn-primary btn-sm" data-live-rec="${esc(r.guildId)}" data-act="stop">Stop</button>
+          <button class="btn btn-secondary btn-sm" data-open-live="1">${UI.icon('bookmark', { size: 14 })}<span>Live bookmarks</span></button>
+          <button class="btn btn-secondary btn-sm" data-live-rec="${esc(r.guildId)}" data-act="${r.paused ? 'resume' : 'pause'}">${UI.icon(r.paused ? 'play' : 'pause', { size: 14 })}<span>${r.paused ? 'Resume' : 'Pause'}</span></button>
+          <button class="btn btn-secondary btn-sm" data-live-rec="${esc(r.guildId)}" data-act="mark">${UI.icon('pin', { size: 14 })}<span>Mark</span></button>
+          <button class="btn btn-primary btn-sm" data-live-rec="${esc(r.guildId)}" data-act="stop">${UI.icon('stop', { size: 14 })}<span>Stop</span></button>
         </div>
       </div>
     `).join('');
@@ -305,33 +448,59 @@
         }).join('')
       : '<p class="muted">No speaker data yet</p>';
 
+    const savedBmHtml = (savedBms.items || []).length > 0
+      ? savedBms.items.map(bm => `
+          <div class="bm-card pinned">
+            <div class="row-between">
+              <button type="button" class="btn btn-secondary btn-sm mono" data-jump-bm="${esc(bm.recording_id)}" data-jump-sec="${bm.timestamp_sec}">
+                ${UI.icon('clock', { size: 13 })}
+                <span>${esc(bm.timestamp_str)}</span>
+              </button>
+              <div class="row-gap">
+                <span class="tag">${esc(bm.recording_title)}</span>
+                <button type="button" class="btn btn-secondary btn-sm" data-unpin-bm="${bm.id}" data-unpin-rec="${esc(bm.recording_id)}" title="Unpin from Dashboard">
+                  ${UI.icon('x', { size: 13 })}
+                </button>
+              </div>
+            </div>
+            <div class="item-title">${esc(bm.label)}</div>
+            ${bm.note ? `<div class="bm-note">${esc(bm.note)}</div>` : ''}
+          </div>
+        `).join('')
+      : `<div class="empty-state" style="padding:24px 16px">
+          ${UI.icon('pin', { size: 22 })}
+          <div>No bookmarks pinned to the Dashboard yet</div>
+          <div class="muted" style="font-size:12px">Open any call or live recording and click Save to Dashboard on a bookmark.</div>
+        </div>`;
+
     const recentHtml = (recentRecs.items || []).length > 0
       ? recentRecs.items.map(r => `
           <div class="list-row clickable" data-open-rec="${esc(r.id)}">
             <div class="row-between">
-              <span class="item-title">${esc(r.title)}</span>
+              <span class="item-title head-with-icon">${UI.icon('headphones', { size: 15 })}<span>${esc(r.title)}</span></span>
               <div class="tag-row">
                 <span class="tag mono">${esc(r.duration_str)}</span>
                 <span class="tag tag-strong">${esc(r.overall_tone || 'Neutral')}</span>
               </div>
             </div>
-            <div class="page-sub mono">#${esc(r.channel_name || 'Voice')} · ${fmtDate(r.recorded_at)} · ${r.participant_count} participant(s) · ${r.sentiment_score}/100</div>
+            <div class="page-sub mono">#${esc(r.channel_name || 'Voice')} · ${fmtDate(r.recorded_at)} · ${r.participant_count} participant(s) · ${r.marker_count} bookmark(s) · ${r.sentiment_score}/100</div>
           </div>
         `).join('')
-      : '<div class="empty-state"><span>No recordings stored yet</span></div>';
+      : `<div class="empty-state">${UI.icon('headphones', { size: 24 })}<span>No recordings stored yet</span></div>`;
 
     const prov = state.status?.providers || {};
 
     $('viewRoot').innerHTML = `
       <div class="page-head">
         <div>
-          <h1>Overview</h1>
-          <div class="page-sub">Voice activity, call intelligence, and system health</div>
+          <h1 class="head-with-icon">${UI.icon('home', { size: 22 })}<span>Overview</span></h1>
+          <div class="page-sub">Voice activity, call intelligence, saved bookmarks, and system health</div>
         </div>
         <div class="row-gap">
           <button class="btn btn-secondary btn-sm ${state.chartDays === 14 ? 'active' : ''}" data-days="14">14d</button>
           <button class="btn btn-secondary btn-sm ${state.chartDays === 30 ? 'active' : ''}" data-days="30">30d</button>
-          <button class="btn btn-primary btn-sm" id="refreshBtn">Refresh</button>
+          <button class="btn btn-secondary btn-sm" id="openGraphBtn">${UI.icon('globe', { size: 15 })}<span>Knowledge graph</span></button>
+          <button class="btn btn-primary btn-sm" id="refreshBtn">${UI.icon('reset', { size: 14 })}<span>Refresh</span></button>
         </div>
       </div>
 
@@ -339,22 +508,22 @@
 
       <section class="kpi-row">
         <div class="kpi">
-          <span class="kpi-label">Total recordings</span>
+          <span class="kpi-label head-with-icon">${UI.icon('headphones', { size: 14 })}<span>Total recordings</span></span>
           <span class="kpi-value mono">${s.totalRecordings}</span>
           <span class="kpi-sub">${fmtHours(s.totalDurationSec)} archived</span>
         </div>
         <div class="kpi">
-          <span class="kpi-label">Words transcribed</span>
+          <span class="kpi-label head-with-icon">${UI.icon('message', { size: 14 })}<span>Words transcribed</span></span>
           <span class="kpi-value mono">${Number(s.totalWords).toLocaleString('en-US')}</span>
           <span class="kpi-sub">Avg sentiment ${s.avgSentiment}/100</span>
         </div>
         <div class="kpi">
-          <span class="kpi-label">Dynamic channels (${state.chartDays}d)</span>
+          <span class="kpi-label head-with-icon">${UI.icon('flash', { size: 14 })}<span>Dynamic channels (${state.chartDays}d)</span></span>
           <span class="kpi-value mono">${s.officesCreated + s.skeletonsCreated}</span>
           <span class="kpi-sub">${s.officesCreated} offices · ${s.skeletonsCreated} skeletons</span>
         </div>
         <div class="kpi">
-          <span class="kpi-label">Live now</span>
+          <span class="kpi-label head-with-icon">${UI.icon('headset', { size: 14 })}<span>Live now</span></span>
           <span class="kpi-value mono">${state.status?.activeOffices || 0}</span>
           <span class="kpi-sub">Offices · ${state.status?.activeSkeletons || 0} skeletons</span>
         </div>
@@ -362,7 +531,7 @@
 
       <section class="section">
         <div class="section-head">
-          <h2>Activity over time</h2>
+          <h2 class="head-with-icon">${UI.icon('activity', { size: 16 })}<span>Activity over time</span></h2>
           <div class="row-gap">
             ${['recordings', 'durationMin', 'offices', 'skeletons'].map(m => {
               const label = { recordings: 'Calls', durationMin: 'Minutes', offices: 'Offices', skeletons: 'Skeletons' }[m];
@@ -373,20 +542,28 @@
         <div class="split-2-1">
           <div>${renderDailyChartSvg(analytics.daily, state.chartMetric)}</div>
           <div class="aside-col">
-            <h3>Top speakers</h3>
+            <h3 class="head-with-icon">${UI.icon('trophy', { size: 15 })}<span>Top speakers</span></h3>
             ${speakersHtml}
           </div>
         </div>
       </section>
 
+      <section class="section">
+        <div class="section-head">
+          <h2 class="head-with-icon">${UI.icon('pin', { size: 16 })}<span>Saved bookmarks</span></h2>
+          <button class="btn btn-secondary btn-sm" id="viewAllBookmarksBtn">${UI.icon('bookmark', { size: 14 })}<span>Manage bookmarks</span></button>
+        </div>
+        <div class="grid-2">${savedBmHtml}</div>
+      </section>
+
       <div class="grid-2">
         <section class="section">
-          <div class="section-head"><h2>Sentiment trend</h2><span class="tag mono">Click point to open call</span></div>
+          <div class="section-head"><h2 class="head-with-icon">${UI.icon('star', { size: 16 })}<span>Sentiment trend</span></h2><span class="tag mono">Click point to open call</span></div>
           ${renderSentimentChartSvg(analytics.sentimentTrend)}
         </section>
 
         <section class="section">
-          <div class="section-head"><h2>System &amp; providers</h2></div>
+          <div class="section-head"><h2 class="head-with-icon">${UI.icon('bot', { size: 16 })}<span>System &amp; providers</span></h2></div>
           <div class="stack">
             <div class="kv-row"><span>Bot</span><span class="mono">${esc(state.status?.botTag || 'Offline')}</span></div>
             <div class="kv-row"><span>Servers</span><span class="mono">${state.status?.guildCount || 0}</span></div>
@@ -399,7 +576,7 @@
 
       <section class="section">
         <div class="section-head">
-          <h2>Recent recordings</h2>
+          <h2 class="head-with-icon">${UI.icon('clock', { size: 16 })}<span>Recent recordings</span></h2>
           <button class="btn btn-secondary btn-sm" id="viewAllRecsBtn">View all</button>
         </div>
         <div class="stack">${recentHtml}</div>
@@ -408,6 +585,9 @@
 
     $('refreshBtn').onclick = () => renderCurrentRoute();
     $('viewAllRecsBtn').onclick = () => navigate('recordings');
+    $('viewAllBookmarksBtn').onclick = () => navigate('bookmarks');
+    $('openGraphBtn').onclick = () => navigate('knowledge');
+    document.querySelectorAll('[data-open-live]').forEach(btn => { btn.onclick = () => navigate('live'); });
     document.querySelectorAll('[data-metric]').forEach(btn => {
       btn.onclick = () => { state.chartMetric = btn.dataset.metric; renderOverview(); };
     });
@@ -420,51 +600,87 @@
     document.querySelectorAll('.sentiment-dot').forEach(el => {
       el.onclick = () => navigate('recording-detail', el.dataset.recId);
     });
+    document.querySelectorAll('[data-jump-bm]').forEach(btn => {
+      btn.onclick = () => navigate('recording-detail', btn.dataset.jumpBm, { t: btn.dataset.jumpSec });
+    });
+    document.querySelectorAll('[data-unpin-bm]').forEach(btn => {
+      btn.onclick = async () => {
+        await api(`/api/recordings/${encodeURIComponent(btn.dataset.unpinRec)}/markers/${btn.dataset.unpinBm}`, {
+          method: 'PATCH',
+          body: { pinned: false }
+        });
+        showToast('Removed from Dashboard');
+        renderOverview();
+      };
+    });
     bindLiveRecButtons();
   }
 
-  // ---- View: Recordings Explorer ----
+  // ---- View: Recordings Explorer (with Transcript Word Search & Snippets) ----
   async function renderRecordings() {
     const gid = state.selectedGuildId;
     const qs = `?${gid ? `guildId=${encodeURIComponent(gid)}&` : ''}${state.recSearch ? `search=${encodeURIComponent(state.recSearch)}&` : ''}limit=50`;
     const data = await api(`/api/recordings${qs}`);
 
     const listHtml = data.items.length > 0
-      ? data.items.map(r => `
-          <div class="list-row clickable" data-open-rec="${esc(r.id)}">
-            <div class="row-between">
-              <span class="item-title">${esc(r.title)}</span>
-              <div class="tag-row">
-                <span class="tag mono">${esc(r.duration_str)}</span>
-                <span class="tag mono">${r.sentiment_score}/100</span>
-                <span class="tag tag-strong">${esc(r.overall_tone || 'Neutral')}</span>
+      ? data.items.map(r => {
+          const snippetsHtml = (r.matchedSnippets || []).length > 0
+            ? `<div class="snippet-list">
+                ${r.matchedSnippets.map(sn => `
+                  <div class="snippet-row" data-snippet-rec="${esc(r.id)}" data-snippet-sec="${sn.start}">
+                    <span class="tag mono">${fmtSec(sn.start)}</span>
+                    ${sn.speaker ? `<strong style="color:var(--text-primary)">${esc(sn.speaker)}:</strong>` : ''}
+                    <span>${UI.highlightText(sn.text, state.recSearch)}</span>
+                  </div>
+                `).join('')}
+              </div>`
+            : '';
+
+          return `
+            <div class="list-row clickable" data-open-rec="${esc(r.id)}">
+              <div class="row-between">
+                <span class="item-title head-with-icon">${UI.icon('headphones', { size: 15 })}<span>${UI.highlightText(r.title, state.recSearch)}</span></span>
+                <div class="tag-row">
+                  <span class="tag mono">${esc(r.duration_str)}</span>
+                  <span class="tag mono">${r.sentiment_score}/100</span>
+                  <span class="tag tag-strong">${esc(r.overall_tone || 'Neutral')}</span>
+                </div>
               </div>
+              ${r.overview ? `<p class="body-muted">${UI.highlightText(r.overview, state.recSearch)}</p>` : ''}
+              ${snippetsHtml}
+              <div class="page-sub mono">#${esc(r.channel_name || 'Voice')} · ${fmtDate(r.recorded_at)} · ${r.participant_count} speaker(s) · ${r.marker_count} bookmark(s) · ${esc(r.storage_mode)}</div>
             </div>
-            ${r.overview ? `<p class="body-muted">${esc(r.overview)}</p>` : ''}
-            <div class="page-sub mono">#${esc(r.channel_name || 'Voice')} · ${fmtDate(r.recorded_at)} · ${r.participant_count} speaker(s) · ${r.marker_count} bookmark(s) · ${esc(r.storage_mode)}</div>
-          </div>
-        `).join('')
+          `;
+        }).join('')
       : `<div class="empty-state">
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
-          <div>No recordings match your search</div>
+          ${UI.icon('search', { size: 22 })}
+          <div>No recordings or transcripts match "${esc(state.recSearch)}"</div>
           ${state.recSearch ? '<button class="btn btn-secondary btn-sm" id="clearRecSearch">Reset search</button>' : ''}
         </div>`;
 
     $('viewRoot').innerHTML = `
       <div class="page-head">
         <div>
-          <h1>Recordings</h1>
-          <div class="page-sub">${data.total} call(s) indexed in PostgreSQL</div>
+          <h1 class="head-with-icon">${UI.icon('headphones', { size: 22 })}<span>Recordings</span></h1>
+          <div class="page-sub">${data.total} call(s) indexed in PostgreSQL · Full-text transcript word search</div>
         </div>
-        <div class="row-gap" style="min-width:260px">
-          <input id="recSearchInput" type="search" class="input" placeholder="Search titles, topics, transcripts" value="${esc(state.recSearch)}" />
+        <div class="row-gap" style="min-width:310px">
+          <div class="input-icon-wrap">
+            <span class="input-icon">${UI.icon('search', { size: 15 })}</span>
+            <input id="recSearchInput" type="search" class="input" placeholder="Search words spoken in transcripts, titles, topics" value="${esc(state.recSearch)}" />
+          </div>
         </div>
       </div>
       <div class="stack">${listHtml}</div>
     `;
 
     let debounce = null;
-    $('recSearchInput').addEventListener('input', (e) => {
+    const searchEl = $('recSearchInput');
+    if (state.recSearch) {
+      searchEl.focus();
+      searchEl.setSelectionRange(searchEl.value.length, searchEl.value.length);
+    }
+    searchEl.addEventListener('input', (e) => {
       state.recSearch = e.target.value;
       clearTimeout(debounce);
       debounce = setTimeout(() => renderRecordings(), 220);
@@ -472,12 +688,174 @@
     if ($('clearRecSearch')) {
       $('clearRecSearch').onclick = () => { state.recSearch = ''; renderRecordings(); };
     }
+    document.querySelectorAll('[data-snippet-rec]').forEach(el => {
+      el.onclick = (e) => {
+        e.stopPropagation();
+        navigate('recording-detail', el.dataset.snippetRec, { t: el.dataset.snippetSec, q: state.recSearch });
+      };
+    });
     document.querySelectorAll('[data-open-rec]').forEach(el => {
-      el.onclick = () => navigate('recording-detail', el.dataset.openRec);
+      el.onclick = () => navigate('recording-detail', el.dataset.openRec, state.recSearch ? { q: state.recSearch } : null);
     });
   }
 
-  // ---- View: Recording Detail (Interactive Web Intelligence View) ----
+  // ---- View: Cross-Call Knowledge Graph ----
+  async function renderKnowledge() {
+    const gid = state.selectedGuildId;
+    const graph = await api(`/api/knowledge-graph${gid ? `?guildId=${encodeURIComponent(gid)}` : ''}`);
+    const st = graph.stats || { calls: 0, speakers: 0, topics: 0, decisions: 0, bookmarks: 0 };
+
+    $('viewRoot').innerHTML = `
+      <div class="page-head">
+        <div>
+          <h1 class="head-with-icon">${UI.icon('globe', { size: 22 })}<span>Call knowledge graph</span></h1>
+          <div class="page-sub">Explore relationships between calls, speakers, recurring topics, decisions, and bookmarks</div>
+        </div>
+        <button class="btn btn-secondary btn-sm" id="refreshKgBtn">${UI.icon('reset', { size: 14 })}<span>Refresh</span></button>
+      </div>
+
+      <section class="kpi-row" style="grid-template-columns:repeat(auto-fit,minmax(140px,1fr))">
+        <div class="kpi"><span class="kpi-label">Calls</span><span class="kpi-value mono">${st.calls}</span></div>
+        <div class="kpi"><span class="kpi-label">Speakers</span><span class="kpi-value mono">${st.speakers}</span></div>
+        <div class="kpi"><span class="kpi-label">Topics</span><span class="kpi-value mono">${st.topics}</span></div>
+        <div class="kpi"><span class="kpi-label">Decisions</span><span class="kpi-value mono">${st.decisions}</span></div>
+        <div class="kpi"><span class="kpi-label">Bookmarks</span><span class="kpi-value mono">${st.bookmarks}</span></div>
+      </section>
+
+      <section class="section">
+        <div id="globalKgHost"></div>
+      </section>
+    `;
+
+    $('refreshKgBtn').onclick = () => renderKnowledge();
+    UI.mountKnowledgeGraph($('globalKgHost'), graph, {
+      onOpenRecording: (recId, seekSec) => navigate('recording-detail', recId, seekSec ? { t: seekSec } : null)
+    });
+  }
+
+  // ---- View: Bookmarks & Notes Hub ----
+  async function renderBookmarks() {
+    const gid = state.selectedGuildId;
+    const qs = new URLSearchParams();
+    if (gid) qs.set('guildId', gid);
+    if (state.bmPinnedOnly) qs.set('pinned', 'true');
+    if (state.bmSearch) qs.set('search', state.bmSearch);
+    const data = await api(`/api/bookmarks?${qs.toString()}`);
+    const items = data.items || [];
+
+    const cardsHtml = items.length > 0
+      ? items.map(bm => `
+          <div class="bm-card ${bm.pinned ? 'pinned' : ''}" data-bm-row="${bm.id}">
+            <div class="row-between">
+              <div class="row-gap">
+                <button type="button" class="btn btn-secondary btn-sm mono" data-bm-jump="${esc(bm.recording_id)}" data-bm-sec="${bm.timestamp_sec}">
+                  ${UI.icon('clock', { size: 13 })}
+                  <span>${esc(bm.timestamp_str)}</span>
+                </button>
+                <span class="item-title">${UI.highlightText(bm.label, state.bmSearch)}</span>
+              </div>
+              <div class="row-gap">
+                <button type="button" class="btn btn-secondary btn-sm btn-pin ${bm.pinned ? 'pinned' : ''}" data-bm-pin="${bm.id}" data-bm-rec="${esc(bm.recording_id)}" data-bm-pinned="${bm.pinned ? '1' : '0'}">
+                  ${UI.icon('pin', { size: 14 })}
+                  <span>${bm.pinned ? 'Saved on Dashboard' : 'Save to Dashboard'}</span>
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" data-bm-edit-toggle="${bm.id}">${UI.icon('edit', { size: 14 })}<span>Note</span></button>
+                <button type="button" class="btn btn-secondary btn-sm" data-bm-del="${bm.id}" data-bm-rec="${esc(bm.recording_id)}">${UI.icon('trash', { size: 14 })}</button>
+              </div>
+            </div>
+            <div class="page-sub mono" style="margin-top:0">${esc(bm.recording_title)} · #${esc(bm.channel_name || 'Voice')} · by ${esc(bm.marked_by || 'User')}</div>
+            ${bm.note ? `<div class="bm-note">${UI.highlightText(bm.note, state.bmSearch)}</div>` : ''}
+            <form class="bm-note-form hidden" data-bm-note-form="${bm.id}" data-bm-rec="${esc(bm.recording_id)}">
+              <input class="input" name="label" value="${esc(bm.label)}" placeholder="Bookmark label" required />
+              <textarea class="textarea" name="note" placeholder="Add context, action items, or notes for this timestamp...">${esc(bm.note || '')}</textarea>
+              <div class="row-gap">
+                <button type="submit" class="btn btn-primary btn-sm">${UI.icon('saved', { size: 14 })}<span>Save changes</span></button>
+                <button type="button" class="btn btn-secondary btn-sm" data-bm-cancel="${bm.id}">Cancel</button>
+              </div>
+            </form>
+          </div>
+        `).join('')
+      : `<div class="empty-state">
+          ${UI.icon('bookmark', { size: 24 })}
+          <div>No bookmarks found</div>
+          <div class="muted" style="font-size:12px">Add bookmarks live with /mark or inside any recording report.</div>
+        </div>`;
+
+    $('viewRoot').innerHTML = `
+      <div class="page-head">
+        <div>
+          <h1 class="head-with-icon">${UI.icon('bookmark', { size: 22 })}<span>Bookmarks &amp; notes</span></h1>
+          <div class="page-sub">${items.length} bookmark(s) across calls · Pin important moments to your Overview Dashboard</div>
+        </div>
+        <div class="row-gap">
+          <div class="input-icon-wrap" style="width:260px">
+            <span class="input-icon">${UI.icon('search', { size: 15 })}</span>
+            <input id="bmSearchInput" type="search" class="input" placeholder="Search bookmarks & notes" value="${esc(state.bmSearch)}" />
+          </div>
+          ${UI.checkboxHtml({ id: 'bmPinnedOnlyCb', label: 'Dashboard pinned only', checked: state.bmPinnedOnly })}
+        </div>
+      </div>
+      <div class="stack">${cardsHtml}</div>
+    `;
+
+    let debounce = null;
+    $('bmSearchInput').oninput = (e) => {
+      state.bmSearch = e.target.value;
+      clearTimeout(debounce);
+      debounce = setTimeout(() => renderBookmarks(), 220);
+    };
+    $('bmPinnedOnlyCb').onchange = (e) => {
+      state.bmPinnedOnly = e.target.checked;
+      renderBookmarks();
+    };
+    document.querySelectorAll('[data-bm-jump]').forEach(btn => {
+      btn.onclick = () => navigate('recording-detail', btn.dataset.bmJump, { t: btn.dataset.bmSec });
+    });
+    document.querySelectorAll('[data-bm-pin]').forEach(btn => {
+      btn.onclick = async () => {
+        const nextPinned = btn.dataset.bmPinned !== '1';
+        await api(`/api/recordings/${encodeURIComponent(btn.dataset.bmRec)}/markers/${btn.dataset.bmPin}`, {
+          method: 'PATCH',
+          body: { pinned: nextPinned }
+        });
+        showToast(nextPinned ? 'Saved to Dashboard' : 'Unpinned from Dashboard');
+        renderBookmarks();
+      };
+    });
+    document.querySelectorAll('[data-bm-edit-toggle]').forEach(btn => {
+      btn.onclick = () => {
+        const form = document.querySelector(`[data-bm-note-form="${btn.dataset.bmEditToggle}"]`);
+        form?.classList.toggle('hidden');
+      };
+    });
+    document.querySelectorAll('[data-bm-cancel]').forEach(btn => {
+      btn.onclick = () => {
+        document.querySelector(`[data-bm-note-form="${btn.dataset.bmCancel}"]`)?.classList.add('hidden');
+      };
+    });
+    document.querySelectorAll('[data-bm-note-form]').forEach(form => {
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const label = form.querySelector('[name="label"]').value.trim();
+        const note = form.querySelector('[name="note"]').value.trim();
+        await api(`/api/recordings/${encodeURIComponent(form.dataset.bmRec)}/markers/${form.dataset.bmNoteForm}`, {
+          method: 'PATCH',
+          body: { label, note }
+        });
+        showToast('Bookmark updated');
+        renderBookmarks();
+      };
+    });
+    document.querySelectorAll('[data-bm-del]').forEach(btn => {
+      btn.onclick = async () => {
+        await api(`/api/recordings/${encodeURIComponent(btn.dataset.bmRec)}/markers/${btn.dataset.bmDel}`, { method: 'DELETE' });
+        showToast('Bookmark removed');
+        renderBookmarks();
+      };
+    });
+  }
+
+  // ---- View: Recording Detail (Report + Knowledge Graph + Recording Editor) ----
   async function renderRecordingDetail() {
     const rec = await api(`/api/recordings/${encodeURIComponent(state.selectedRecordingId)}`);
     const analysis = rec.analysis || {};
@@ -485,12 +863,15 @@
     const participants = rec.participants || [];
     const markers = rec.markers || [];
     const dur = Math.max(10, Number(rec.duration_sec) || segments.reduce((m, s) => Math.max(m, Number(s.end) || 0), 0));
+    const hasStreamableAudio = rec.hasLocalAudio || Boolean(rec.audio_url);
+    const audioSrc = hasStreamableAudio ? `/api/recordings/${encodeURIComponent(rec.id)}/audio` : '';
 
     const speakerColor = new Map();
     participants.forEach((p, i) => speakerColor.set(p.display_name, SERIES[i % SERIES.length]));
     for (const seg of segments) {
       if (!speakerColor.has(seg.speaker)) speakerColor.set(seg.speaker, SERIES[speakerColor.size % SERIES.length]);
     }
+    const speakerNames = [...speakerColor.keys()];
 
     const shareHtml = participants.length > 0
       ? participants.map(p => `
@@ -509,7 +890,6 @@
       return `<div class="marker-pin" style="left:${left.toFixed(2)}%" title="${esc(m.timestamp_str)} — ${esc(m.label)}"></div>`;
     }).join('');
 
-    const speakerNames = [...speakerColor.keys()];
     const timelineHtml = speakerNames.length > 0
       ? speakerNames.map(name => {
           const segs = segments.filter(s => s.speaker === name);
@@ -577,24 +957,46 @@
          <div class="kv-row"><span>Sentiment</span><span class="mono">${rec.sentiment_score}/100</span></div>
          <div class="kv-row"><span>Storage</span><span class="mono">${esc(rec.storage_mode)}</span></div>`;
 
-    const hasStreamableAudio = rec.hasLocalAudio || Boolean(rec.audio_url);
-    const audioSrc = hasStreamableAudio ? `/api/recordings/${encodeURIComponent(rec.id)}/audio` : '';
-
     const markersHtml = markers.length > 0
       ? markers.map(m => `
-          <div class="compact-row" style="cursor:pointer" data-seek="${m.timestamp_sec}">
-            <span><span class="mono" style="margin-right:10px;color:var(--text-primary)">${esc(m.timestamp_str)}</span>${esc(m.label)}</span>
-            <div class="row-gap">
-              <span class="tag">${esc(m.marked_by || 'User')}</span>
-              <button class="btn btn-secondary btn-sm" data-del-marker="${m.id}" type="button">Remove</button>
+          <div class="bm-card ${m.pinned ? 'pinned' : ''}">
+            <div class="row-between">
+              <div class="row-gap">
+                <button type="button" class="btn btn-secondary btn-sm mono" data-seek="${m.timestamp_sec}">
+                  ${UI.icon('clock', { size: 13 })}
+                  <span>${esc(m.timestamp_str)}</span>
+                </button>
+                <span class="item-title">${esc(m.label)}</span>
+                <span class="tag">${esc(m.marked_by || 'User')}</span>
+              </div>
+              <div class="row-gap">
+                <button type="button" class="btn btn-secondary btn-sm btn-pin ${m.pinned ? 'pinned' : ''}" data-pin-marker="${m.id}" data-pinned="${m.pinned ? '1' : '0'}">
+                  ${UI.icon('pin', { size: 13 })}
+                  <span>${m.pinned ? 'Saved' : 'Save to Dashboard'}</span>
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" data-edit-marker="${m.id}">
+                  ${UI.icon('edit', { size: 13 })}
+                  <span>${m.note ? 'Edit note' : 'Add note'}</span>
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" data-del-marker="${m.id}">${UI.icon('trash', { size: 13 })}</button>
+              </div>
             </div>
+            ${m.note ? `<div class="bm-note">${esc(m.note)}</div>` : ''}
+            <form class="bm-note-form hidden" data-marker-edit-form="${m.id}">
+              <input class="input" name="label" value="${esc(m.label)}" placeholder="Bookmark label" required />
+              <textarea class="textarea" name="note" placeholder="Add notes, decisions, or context for this bookmark...">${esc(m.note || '')}</textarea>
+              <div class="row-gap">
+                <button type="submit" class="btn btn-primary btn-sm">${UI.icon('saved', { size: 14 })}<span>Save</span></button>
+                <button type="button" class="btn btn-secondary btn-sm" data-cancel-edit="${m.id}">Cancel</button>
+              </div>
+            </form>
           </div>
         `).join('')
-      : '<p class="muted">No bookmarked timestamps yet</p>';
+      : '<p class="muted">No bookmarked timestamps yet. Add one above with notes and optionally pin it to the Dashboard.</p>';
 
     const transcriptHtml = segments.length > 0
-      ? segments.map(seg => `
-          <div class="tr-line" data-speaker="${esc(seg.speaker)}" data-start="${Number(seg.start) || 0}" data-end="${Number(seg.end) || 0}">
+      ? segments.map((seg, i) => `
+          <div class="tr-line" data-idx="${i}" data-speaker="${esc(seg.speaker)}" data-start="${Number(seg.start) || 0}" data-end="${Number(seg.end) || 0}" data-raw="${esc(seg.text || '')}">
             <span class="mono muted">${fmtSec(seg.start)}</span>
             <span class="tr-speaker"><span class="swatch" style="background:${speakerColor.get(seg.speaker)}"></span>${esc(seg.speaker)}</span>
             <span class="tr-text">${esc(seg.text)}</span>
@@ -602,124 +1004,210 @@
         `).join('')
       : `<pre class="body-muted" style="white-space:pre-wrap">${esc(rec.transcript_text || 'No transcript available')}</pre>`;
 
+    const tab = state.selectedRecordingTab;
+
     $('viewRoot').innerHTML = `
       <div class="page-head">
         <div>
-          <button class="btn btn-secondary btn-sm" id="backRecsBtn" style="margin-bottom:10px">Back to recordings</button>
+          <button class="btn btn-secondary btn-sm" id="backRecsBtn" style="margin-bottom:10px">${UI.icon('arrowLeft', { size: 14 })}<span>Back to recordings</span></button>
           <h1>${esc(rec.title)}</h1>
           <div class="page-sub mono">#${esc(rec.channel_name || 'Voice')} · ${fmtDate(rec.recorded_at)} · ${esc(rec.ai_provider || 'No AI')}</div>
         </div>
         <div class="row-gap">
-          <a class="btn btn-secondary btn-sm" href="/api/recordings/${encodeURIComponent(rec.id)}/export?format=html">Export HTML</a>
-          <a class="btn btn-secondary btn-sm" href="/api/recordings/${encodeURIComponent(rec.id)}/export?format=md">Export MD</a>
-          ${hasStreamableAudio ? `<a class="btn btn-primary btn-sm" href="${audioSrc}" target="_blank">Audio</a>` : ''}
-          <button class="btn btn-secondary btn-sm" id="deleteRecBtn" type="button">Delete</button>
+          <a class="btn btn-secondary btn-sm" href="/api/recordings/${encodeURIComponent(rec.id)}/export?format=html">${UI.icon('download', { size: 14 })}<span>HTML</span></a>
+          <a class="btn btn-secondary btn-sm" href="/api/recordings/${encodeURIComponent(rec.id)}/export?format=md">${UI.icon('book', { size: 14 })}<span>Markdown</span></a>
+          ${hasStreamableAudio ? `<a class="btn btn-primary btn-sm" href="${audioSrc}" target="_blank">${UI.icon('headphones', { size: 14 })}<span>Audio</span></a>` : ''}
+          <button class="btn btn-secondary btn-sm" id="deleteRecBtn" type="button">${UI.icon('trash', { size: 14 })}<span>Delete</span></button>
         </div>
+      </div>
+
+      <div class="subtabs" role="tablist">
+        <button type="button" class="subtab ${tab === 'report' ? 'active' : ''}" data-rec-tab="report">${UI.icon('fileText', { size: 15 })}<span>Intelligence report</span></button>
+        <button type="button" class="subtab ${tab === 'graph' ? 'active' : ''}" data-rec-tab="graph">${UI.icon('globe', { size: 15 })}<span>Call knowledge graph</span></button>
+        <button type="button" class="subtab ${tab === 'editor' ? 'active' : ''}" data-rec-tab="editor">${UI.icon('scissors', { size: 15 })}<span>Recording editor &amp; clip export</span></button>
       </div>
 
       <section class="kpi-row">
-        <div class="kpi"><span class="kpi-label">Duration</span><span class="kpi-value mono">${esc(rec.duration_str)}</span><span class="kpi-sub">${rec.pause_count} pause(s)</span></div>
-        <div class="kpi"><span class="kpi-label">Participants</span><span class="kpi-value mono">${participants.length}</span><span class="kpi-sub">${segments.length} turns</span></div>
-        <div class="kpi"><span class="kpi-label">Words spoken</span><span class="kpi-value mono">${Number(rec.word_count || 0).toLocaleString('en-US')}</span><span class="kpi-sub">${markers.length} bookmarks</span></div>
-        <div class="kpi"><span class="kpi-label">Sentiment</span><span class="kpi-value mono">${rec.sentiment_score}/100</span><span class="kpi-sub">${esc(rec.overall_tone || 'Neutral')}</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon">${UI.icon('clock', { size: 14 })}<span>Duration</span></span><span class="kpi-value mono">${esc(rec.duration_str)}</span><span class="kpi-sub">${rec.pause_count} pause(s)</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon">${UI.icon('users', { size: 14 })}<span>Participants</span></span><span class="kpi-value mono">${participants.length}</span><span class="kpi-sub">${segments.length} turns</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon">${UI.icon('message', { size: 14 })}<span>Words spoken</span></span><span class="kpi-value mono">${Number(rec.word_count || 0).toLocaleString('en-US')}</span><span class="kpi-sub">${markers.length} bookmarks</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon">${UI.icon('star', { size: 14 })}<span>Sentiment</span></span><span class="kpi-value mono">${rec.sentiment_score}/100</span><span class="kpi-sub">${esc(rec.overall_tone || 'Neutral')}</span></div>
       </section>
 
-      <section class="section">
-        <div class="split-2-1">
-          <div>
-            <div class="section-head"><h2>Overview</h2></div>
-            <p class="body-muted">${esc(rec.overview || 'No executive summary generated')}</p>
+      <!-- TAB 1: INTELLIGENCE REPORT -->
+      <div id="recTabReport" class="stack ${tab === 'report' ? '' : 'hidden'}" style="gap:24px">
+        <section class="section">
+          <div class="split-2-1">
+            <div>
+              <div class="section-head"><h2 class="head-with-icon">${UI.icon('lightbulb', { size: 16 })}<span>Overview</span></h2></div>
+              <p class="body-muted">${esc(rec.overview || 'No executive summary generated')}</p>
+            </div>
+            <div class="aside-col">${overviewAside}</div>
           </div>
-          <div class="aside-col">${overviewAside}</div>
-        </div>
-      </section>
+        </section>
 
-      <section class="section">
-        <div class="section-head"><h2>Graph — Speaking activity</h2></div>
-        <div class="split-2-1">
-          <div>${renderCallActivitySvg(segments, dur, markers)}</div>
-          <div class="aside-col"><h3>Speaking share</h3>${shareHtml}</div>
-        </div>
-      </section>
+        <section class="section">
+          <div class="section-head"><h2 class="head-with-icon">${UI.icon('activity', { size: 16 })}<span>Graph — Speaking activity</span></h2></div>
+          <div class="split-2-1">
+            <div>${renderCallActivitySvg(segments, dur, markers)}</div>
+            <div class="aside-col"><h3>Speaking share</h3>${shareHtml}</div>
+          </div>
+        </section>
 
-      <section class="section">
-        <div class="section-head">
-          <h2>Speaker timeline</h2>
-          <span class="tag mono">Drag timeline or click transcript to seek</span>
-        </div>
-        <div class="audio-bar">
-          <button class="btn btn-primary btn-sm" id="playBtn" type="button">Play</button>
-          <input class="audio-scrubber" id="audioScrubber" type="range" min="0" max="${dur}" step="0.1" value="0" />
-          <span class="mono muted" id="audioTime">00:00 / ${fmtSec(dur)}</span>
-          <button class="btn btn-secondary btn-sm mono" id="speedBtn" type="button">1x</button>
-          <button class="btn btn-secondary btn-sm" id="followBtn" type="button">Follow: On</button>
-          <label class="btn btn-secondary btn-sm" for="localAudioInput">Load MP3</label>
-          <input id="localAudioInput" type="file" accept="audio/*" style="display:none" />
-          <audio id="callAudio" preload="metadata" ${audioSrc ? `src="${audioSrc}"` : ''}></audio>
-        </div>
-        <div class="tl-axis mono">${[0, 0.25, 0.5, 0.75, 1].map(f => `<span>${fmtSec(dur * f)}</span>`).join('')}</div>
-        ${timelineHtml}
-      </section>
+        <section class="section">
+          <div class="section-head">
+            <h2 class="head-with-icon">${UI.icon('headphones', { size: 16 })}<span>Speaker timeline</span></h2>
+            <span class="tag mono">Drag timeline or click transcript to seek</span>
+          </div>
+          <div class="audio-bar">
+            <button class="btn btn-primary btn-sm" id="playBtn" type="button">${UI.icon('play', { size: 13 })}<span id="playBtnLabel">Play</span></button>
+            <input class="audio-scrubber" id="audioScrubber" type="range" min="0" max="${dur}" step="0.1" value="0" />
+            <span class="mono muted" id="audioTime">00:00 / ${fmtSec(dur)}</span>
+            <button class="btn btn-secondary btn-sm mono" id="speedBtn" type="button">1x</button>
+            <button class="btn btn-secondary btn-sm" id="followBtn" type="button">Follow: On</button>
+            <label class="btn btn-secondary btn-sm" for="localAudioInput">${UI.icon('upload', { size: 14 })}<span>Load MP3</span></label>
+            <input id="localAudioInput" type="file" accept="audio/*" style="display:none" />
+            <audio id="callAudio" preload="metadata" ${audioSrc ? `src="${audioSrc}"` : ''}></audio>
+          </div>
+          <div class="tl-axis mono">${[0, 0.25, 0.5, 0.75, 1].map(f => `<span>${fmtSec(dur * f)}</span>`).join('')}</div>
+          ${timelineHtml}
+        </section>
 
-      ${participants.length > 0 ? `<section class="section"><div class="section-head"><h2>Speaker insights</h2></div><div class="grid-2">${insightsHtml}</div></section>` : ''}
+        ${participants.length > 0 ? `<section class="section"><div class="section-head"><h2 class="head-with-icon">${UI.icon('users', { size: 16 })}<span>Speaker insights</span></h2></div><div class="grid-2">${insightsHtml}</div></section>` : ''}
 
-      <div class="grid-2">
-        <section class="section"><div class="section-head"><h2>Topics</h2></div><div class="stack">${topicsHtml}</div></section>
-        <section class="section"><div class="section-head"><h2>Decisions</h2></div><div class="stack">${decisionsHtml}</div></section>
+        <div class="grid-2">
+          <section class="section"><div class="section-head"><h2 class="head-with-icon">${UI.icon('folder', { size: 16 })}<span>Topics</span></h2></div><div class="stack">${topicsHtml}</div></section>
+          <section class="section"><div class="section-head"><h2 class="head-with-icon">${UI.icon('handshake', { size: 16 })}<span>Decisions</span></h2></div><div class="stack">${decisionsHtml}</div></section>
+        </div>
+
+        <section class="section">
+          <div class="section-head"><h2 class="head-with-icon">${UI.icon('emoji', { size: 16 })}<span>Emotions &amp; tone</span></h2><span class="mono">${rec.sentiment_score} / 100 · ${esc(rec.overall_tone || 'Neutral')}</span></div>
+          <div class="sentiment-bar">
+            <div class="seg-pos" style="width:${rec.sentiment_positive}%"></div>
+            <div class="seg-neu" style="width:${rec.sentiment_neutral}%"></div>
+            <div class="seg-con" style="width:${rec.sentiment_concerned}%"></div>
+          </div>
+          <div class="row-gap muted" style="font-size:12px">
+            <span><span class="swatch" style="background:var(--series-1)"></span> Positive ${rec.sentiment_positive}%</span>
+            <span><span class="swatch" style="background:var(--series-3)"></span> Neutral ${rec.sentiment_neutral}%</span>
+            <span><span class="swatch" style="background:var(--series-5)"></span> Concerned ${rec.sentiment_concerned}%</span>
+          </div>
+        </section>
+
+        <section class="section">
+          <div class="section-head">
+            <h2 class="head-with-icon">${UI.icon('bookmark', { size: 16 })}<span>Bookmarks &amp; notes</span></h2>
+            <span class="tag mono">Create post-call bookmarks, add notes &amp; pin to Dashboard</span>
+          </div>
+          <form id="addMarkerForm" class="stack" style="gap:10px;margin-bottom:16px">
+            <div class="row-gap">
+              <input id="markerTimeInput" class="input mono" style="width:116px" value="00:00" placeholder="MM:SS" title="Timestamp (MM:SS or seconds)" />
+              <button type="button" class="btn btn-secondary btn-sm" id="usePlaybackTimeBtn">${UI.icon('clock', { size: 13 })}<span>Use playhead</span></button>
+              <input id="markerLabelInput" class="input" style="flex:1;min-width:200px" placeholder="Bookmark title (e.g. Key architecture decision)" required />
+            </div>
+            <textarea id="markerNoteInput" class="textarea" placeholder="Optional notes, action items, or context for this bookmark..."></textarea>
+            <div class="row-between">
+              ${UI.checkboxHtml({ id: 'markerPinCb', label: 'Save to Dashboard', description: 'Pin this bookmark on your Overview Dashboard', checked: true })}
+              <button type="submit" class="btn btn-primary btn-sm">${UI.icon('plus', { size: 14 })}<span>Add bookmark</span></button>
+            </div>
+          </form>
+          <div class="stack">${markersHtml}</div>
+        </section>
+
+        <section class="section">
+          <div class="section-head">
+            <h2 class="head-with-icon">${UI.icon('message', { size: 16 })}<span>Transcript</span></h2>
+            <span class="tag mono" id="trMatchCount">${segments.length} line(s)</span>
+          </div>
+          <div class="row-gap" style="margin-bottom:14px">
+            <div class="input-icon-wrap" style="flex:1;min-width:220px">
+              <span class="input-icon">${UI.icon('search', { size: 15 })}</span>
+              <input id="trSearch" type="search" class="input" placeholder="Search words in transcript..." value="${esc(state.pendingSearchQuery)}" />
+            </div>
+            <button class="filter-btn active" data-filter="all" type="button">All</button>
+            ${speakerNames.map(n => `<button class="filter-btn" data-filter="${esc(n)}" type="button"><span class="swatch" style="background:${speakerColor.get(n)}"></span>${esc(n)}</button>`).join('')}
+          </div>
+          <div class="transcript-box" id="transcriptBox">
+            ${transcriptHtml}
+            <div class="empty-state hidden" id="trEmpty">
+              ${UI.icon('search', { size: 22 })}
+              <div>No matching transcript lines</div>
+              <button class="btn btn-secondary btn-sm" id="resetTrFilters" type="button">Reset filters</button>
+            </div>
+          </div>
+        </section>
       </div>
 
-      <section class="section">
-        <div class="section-head"><h2>Emotions &amp; tone</h2><span class="mono">${rec.sentiment_score} / 100 · ${esc(rec.overall_tone || 'Neutral')}</span></div>
-        <div class="sentiment-bar">
-          <div class="seg-pos" style="width:${rec.sentiment_positive}%"></div>
-          <div class="seg-neu" style="width:${rec.sentiment_neutral}%"></div>
-          <div class="seg-con" style="width:${rec.sentiment_concerned}%"></div>
-        </div>
-        <div class="row-gap muted" style="font-size:12px">
-          <span><span class="swatch" style="background:var(--series-1)"></span> Positive ${rec.sentiment_positive}%</span>
-          <span><span class="swatch" style="background:var(--series-3)"></span> Neutral ${rec.sentiment_neutral}%</span>
-          <span><span class="swatch" style="background:var(--series-5)"></span> Concerned ${rec.sentiment_concerned}%</span>
-        </div>
-      </section>
-
-      <section class="section">
-        <div class="section-head"><h2>Bookmarked timestamps</h2></div>
-        <form id="addMarkerForm" class="row-gap" style="margin-bottom:12px">
-          <input id="markerLabelInput" class="input" style="flex:1;min-width:200px" placeholder="Add bookmark at current playback time" required />
-          <button type="submit" class="btn btn-primary btn-sm">Add bookmark</button>
-        </form>
-        <div class="stack">${markersHtml}</div>
-      </section>
-
-      <section class="section">
-        <div class="section-head"><h2>Transcript</h2></div>
-        <div class="row-gap" style="margin-bottom:14px">
-          <input id="trSearch" type="search" class="input" style="flex:1;min-width:200px" placeholder="Search" />
-          <button class="filter-btn active" data-filter="all" type="button">All</button>
-          ${speakerNames.map(n => `<button class="filter-btn" data-filter="${esc(n)}" type="button"><span class="swatch" style="background:${speakerColor.get(n)}"></span>${esc(n)}</button>`).join('')}
-        </div>
-        <div class="transcript-box" id="transcriptBox">
-          ${transcriptHtml}
-          <div class="empty-state hidden" id="trEmpty">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/><line x1="8" y1="11" x2="14" y2="11"/></svg>
-            <div>No matching transcript lines</div>
-            <button class="btn btn-secondary btn-sm" id="resetTrFilters" type="button">Reset filters</button>
+      <!-- TAB 2: CALL KNOWLEDGE GRAPH -->
+      <div id="recTabGraph" class="${tab === 'graph' ? '' : 'hidden'}">
+        <section class="section">
+          <div class="section-head">
+            <h2 class="head-with-icon">${UI.icon('globe', { size: 16 })}<span>Call knowledge graph</span></h2>
+            <span class="tag">Speakers · Topics · Decisions · Bookmarks</span>
           </div>
-        </div>
-      </section>
+          <div id="callKgHost"></div>
+        </section>
+      </div>
+
+      <!-- TAB 3: RECORDING EDITOR & CLIP EXPORT -->
+      <div id="recTabEditor" class="${tab === 'editor' ? '' : 'hidden'}">
+        <section class="section">
+          <div class="section-head">
+            <h2 class="head-with-icon">${UI.icon('scissors', { size: 16 })}<span>Recording editor — export excerpts</span></h2>
+            <span class="tag mono">${hasStreamableAudio ? 'Audio + Transcript clipping ready' : 'Transcript / HTML / MD / JSON excerpt mode'}</span>
+          </div>
+          <div id="recordingEditorHost"></div>
+        </section>
+      </div>
     `;
 
     $('backRecsBtn').onclick = () => navigate('recordings');
     $('deleteRecBtn').onclick = async () => {
-      if (!confirm('Delete this recording from the database?')) return;
+      if (!confirm('Delete this recording from PostgreSQL?')) return;
       await api(`/api/recordings/${encodeURIComponent(rec.id)}`, { method: 'DELETE' });
       showToast('Recording deleted');
       navigate('recordings');
     };
 
+    // Sub-tab switcher
+    document.querySelectorAll('[data-rec-tab]').forEach(btn => {
+      btn.onclick = () => {
+        state.selectedRecordingTab = btn.dataset.recTab;
+        document.querySelectorAll('[data-rec-tab]').forEach(b => b.classList.toggle('active', b === btn));
+        $('recTabReport').classList.toggle('hidden', state.selectedRecordingTab !== 'report');
+        $('recTabGraph').classList.toggle('hidden', state.selectedRecordingTab !== 'graph');
+        $('recTabEditor').classList.toggle('hidden', state.selectedRecordingTab !== 'editor');
+        if (state.selectedRecordingTab === 'graph' && !$('callKgHost').dataset.mounted) {
+          $('callKgHost').dataset.mounted = '1';
+          UI.mountKnowledgeGraph($('callKgHost'), buildSingleCallGraphData(rec), {
+            compact: true,
+            onOpenRecording: (_id, seekSec) => {
+              state.selectedRecordingTab = 'report';
+              document.querySelector('[data-rec-tab="report"]').click();
+              if (seekSec) seekTo(seekSec);
+            }
+          });
+        }
+        if (state.selectedRecordingTab === 'editor' && !$('recordingEditorHost').dataset.mounted) {
+          $('recordingEditorHost').dataset.mounted = '1';
+          mountRecordingEditor($('recordingEditorHost'), rec, dur, hasStreamableAudio);
+        }
+      };
+    });
+
+    // Mount tab immediately if deep-linked
+    if (tab === 'graph') {
+      $('callKgHost').dataset.mounted = '1';
+      UI.mountKnowledgeGraph($('callKgHost'), buildSingleCallGraphData(rec), { compact: true });
+    } else if (tab === 'editor') {
+      $('recordingEditorHost').dataset.mounted = '1';
+      mountRecordingEditor($('recordingEditorHost'), rec, dur, hasStreamableAudio);
+    }
+
     // Audio sync + drag timeline scrubbing
     const audio = $('callAudio');
     const playBtn = $('playBtn');
+    const playBtnLabel = $('playBtnLabel');
     const scrubber = $('audioScrubber');
     const audioTime = $('audioTime');
     const speedBtn = $('speedBtn');
@@ -766,8 +1254,8 @@
       if (audio.paused) audio.play().catch(() => localInput.click());
       else audio.pause();
     };
-    audio.addEventListener('play', () => { playBtn.textContent = 'Pause'; });
-    audio.addEventListener('pause', () => { playBtn.textContent = 'Play'; });
+    audio.addEventListener('play', () => { playBtnLabel.textContent = 'Pause'; });
+    audio.addEventListener('pause', () => { playBtnLabel.textContent = 'Play'; });
     audio.addEventListener('timeupdate', () => syncTime(audio.currentTime));
     scrubber.oninput = () => seekTo(Number(scrubber.value));
     speedBtn.onclick = () => { speedIdx = (speedIdx + 1) % speeds.length; speedBtn.textContent = `${speeds[speedIdx]}x`; audio.playbackRate = speeds[speedIdx]; };
@@ -794,23 +1282,65 @@
 
     lines.forEach(l => { l.onclick = () => seekTo(Number(l.dataset.start) || 0); });
     document.querySelectorAll('[data-seek]').forEach(el => {
-      el.onclick = (e) => {
-        if (e.target.closest('[data-del-marker]')) return;
-        seekTo(Number(el.dataset.seek) || 0);
-      };
+      el.onclick = () => seekTo(Number(el.dataset.seek) || 0);
     });
+
+    $('usePlaybackTimeBtn').onclick = () => {
+      $('markerTimeInput').value = fmtSec(currentTime);
+    };
 
     $('addMarkerForm').onsubmit = async (e) => {
       e.preventDefault();
       const label = $('markerLabelInput').value.trim();
       if (!label) return;
+      const timestampSec = parseTimeInput($('markerTimeInput').value, Math.floor(currentTime));
+      const note = $('markerNoteInput').value.trim();
+      const pinned = $('markerPinCb').checked;
       await api(`/api/recordings/${encodeURIComponent(rec.id)}/markers`, {
         method: 'POST',
-        body: { timestampSec: Math.floor(currentTime), label }
+        body: { timestampSec, label, note, pinned }
       });
-      showToast(`Bookmark added at ${fmtSec(currentTime)}`);
+      showToast(pinned ? `Bookmark saved to Dashboard at ${fmtSec(timestampSec)}` : `Bookmark added at ${fmtSec(timestampSec)}`);
       renderRecordingDetail();
     };
+
+    document.querySelectorAll('[data-pin-marker]').forEach(btn => {
+      btn.onclick = async () => {
+        const nextPinned = btn.dataset.pinned !== '1';
+        await api(`/api/recordings/${encodeURIComponent(rec.id)}/markers/${btn.dataset.pinMarker}`, {
+          method: 'PATCH',
+          body: { pinned: nextPinned }
+        });
+        showToast(nextPinned ? 'Saved to Dashboard' : 'Removed from Dashboard');
+        renderRecordingDetail();
+      };
+    });
+
+    document.querySelectorAll('[data-edit-marker]').forEach(btn => {
+      btn.onclick = () => {
+        document.querySelector(`[data-marker-edit-form="${btn.dataset.editMarker}"]`)?.classList.toggle('hidden');
+      };
+    });
+
+    document.querySelectorAll('[data-cancel-edit]').forEach(btn => {
+      btn.onclick = () => {
+        document.querySelector(`[data-marker-edit-form="${btn.dataset.cancelEdit}"]`)?.classList.add('hidden');
+      };
+    });
+
+    document.querySelectorAll('[data-marker-edit-form]').forEach(form => {
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const label = form.querySelector('[name="label"]').value.trim();
+        const note = form.querySelector('[name="note"]').value.trim();
+        await api(`/api/recordings/${encodeURIComponent(rec.id)}/markers/${form.dataset.markerEditForm}`, {
+          method: 'PATCH',
+          body: { label, note }
+        });
+        showToast('Bookmark note saved');
+        renderRecordingDetail();
+      };
+    });
 
     document.querySelectorAll('[data-del-marker]').forEach(btn => {
       btn.onclick = async () => {
@@ -820,17 +1350,31 @@
       };
     });
 
-    // Transcript filtering
-    const filterBtns = [...document.querySelectorAll('.filter-btn')];
+    // Transcript word search with <mark> highlighting & match count
+    const filterBtns = [...document.querySelectorAll('#recTabReport .filter-btn')];
     let activeSpeaker = 'all';
     function applyTrFilter() {
-      const q = ($('trSearch').value || '').trim().toLowerCase();
+      const rawQ = ($('trSearch').value || '').trim();
+      const q = rawQ.toLowerCase();
       let vis = 0;
+      let hitCount = 0;
       for (const l of lines) {
-        const ok = (activeSpeaker === 'all' || l.dataset.speaker === activeSpeaker) && (!q || l.textContent.toLowerCase().includes(q));
+        const rawText = l.dataset.raw || '';
+        const sp = l.dataset.speaker || '';
+        const speakerOk = activeSpeaker === 'all' || sp === activeSpeaker;
+        const textOk = !q || rawText.toLowerCase().includes(q) || sp.toLowerCase().includes(q);
+        const ok = speakerOk && textOk;
         l.classList.toggle('hidden', !ok);
+        const textEl = l.querySelector('.tr-text');
+        if (textEl) {
+          textEl.innerHTML = rawQ ? UI.highlightText(rawText, rawQ) : esc(rawText);
+          if (ok && rawQ) hitCount += textEl.querySelectorAll('mark.tr-hit').length;
+        }
         if (ok) vis++;
       }
+      $('trMatchCount').textContent = rawQ
+        ? `${vis} line(s) · ${hitCount} match(es)`
+        : `${vis} line(s)`;
       if (lines.length > 0) $('trEmpty').classList.toggle('hidden', vis > 0);
     }
     $('trSearch').oninput = applyTrFilter;
@@ -847,13 +1391,291 @@
       filterBtns.forEach(x => x.classList.toggle('active', x.dataset.filter === 'all'));
       applyTrFilter();
     };
+
+    if (state.pendingSearchQuery) applyTrFilter();
+    if (state.pendingSeekSec !== null) seekTo(state.pendingSeekSec);
   }
 
-  // ---- View: Live Voice & Offices ----
+  // ---- Recording Editor (Trim & Export Specific Ranges) ----
+  function mountRecordingEditor(host, rec, dur, hasStreamableAudio) {
+    const segments = rec.segments || [];
+    const markers = rec.markers || [];
+    const topics = rec.analysis?.topics || [];
+
+    const editorState = {
+      ranges: [{ start: 0, end: Math.min(dur, Math.max(15, Math.round(dur * 0.35))) }],
+      activeIdx: 0,
+      format: hasStreamableAudio ? 'mp3' : 'md',
+      includeTranscript: true,
+      includeBookmarks: true,
+      includeSummary: true,
+      title: `${rec.title} — Excerpt`
+    };
+
+    const barCount = 64;
+    const barSize = dur / barCount;
+    const activity = new Array(barCount).fill(0);
+    for (const seg of segments) {
+      const s = Math.max(0, Number(seg.start) || 0);
+      const e = Math.max(s + 1, Number(seg.end) || s + 1);
+      const b0 = Math.min(barCount - 1, Math.floor(s / barSize));
+      const b1 = Math.min(barCount - 1, Math.floor(e / barSize));
+      for (let b = b0; b <= b1; b++) activity[b] += 1;
+    }
+    const maxAct = Math.max(1, ...activity);
+
+    function renderEditor() {
+      const active = editorState.ranges[editorState.activeIdx] || editorState.ranges[0];
+      const totalSelected = Math.round(editorState.ranges.reduce((a, r) => a + Math.max(0, r.end - r.start), 0));
+
+      const matchedSegs = segments.filter(seg => {
+        const s = Number(seg.start) || 0;
+        const e = Math.max(s + 0.5, Number(seg.end) || s + 0.5);
+        return editorState.ranges.some(r => e >= r.start && s <= r.end);
+      });
+      const matchedMarkers = markers.filter(m =>
+        editorState.ranges.some(r => (Number(m.timestamp_sec) || 0) >= r.start && (Number(m.timestamp_sec) || 0) <= r.end)
+      );
+
+      const barsHtml = activity.map((v, i) => {
+        const tMid = (i + 0.5) * barSize;
+        const inSel = editorState.ranges.some(r => tMid >= r.start && tMid <= r.end);
+        const hPct = Math.max(12, Math.round((v / maxAct) * 100));
+        return `<div class="editor-bar ${inSel ? 'in-range' : ''}" style="height:${hPct}%"></div>`;
+      }).join('');
+
+      const selectionsHtml = editorState.ranges.map((r, idx) => {
+        const l = (r.start / dur) * 100;
+        const w = Math.max(0.8, ((r.end - r.start) / dur) * 100);
+        const isAct = idx === editorState.activeIdx;
+        return `
+          <div class="editor-selection" style="left:${l.toFixed(2)}%;width:${w.toFixed(2)}%;opacity:${isAct ? 1 : 0.65}"></div>
+          ${isAct ? `<div class="editor-handle" data-handle="start" style="left:${l.toFixed(2)}%" title="Drag start (${fmtSec(r.start)})"></div>
+                     <div class="editor-handle" data-handle="end" style="left:${(l + w).toFixed(2)}%" title="Drag end (${fmtSec(r.end)})"></div>` : ''}
+        `;
+      }).join('');
+
+      const presetButtons = [
+        ...topics.map(tp => {
+          const parsed = parseTimeRangeStr(tp.timeRange, dur);
+          if (!parsed) return '';
+          return `<button type="button" class="btn btn-secondary btn-sm" data-preset-start="${parsed.start}" data-preset-end="${parsed.end}">${UI.icon('folder', { size: 13 })}<span>${esc(tp.name)} (${fmtSec(parsed.start)}–${fmtSec(parsed.end)})</span></button>`;
+        }),
+        ...markers.map(m => {
+          const s = Math.max(0, (Number(m.timestamp_sec) || 0) - 30);
+          const e = Math.min(dur, (Number(m.timestamp_sec) || 0) + 30);
+          return `<button type="button" class="btn btn-secondary btn-sm" data-preset-start="${s}" data-preset-end="${e}">${UI.icon('bookmark', { size: 13 })}<span>${esc(m.timestamp_str)} ${esc(m.label.slice(0, 26))}</span></button>`;
+        })
+      ].filter(Boolean).join('');
+
+      host.innerHTML = `
+        <div class="stack" style="gap:16px">
+          <div>
+            <div class="row-between" style="margin-bottom:8px">
+              <span class="field-label" style="margin:0">Drag the start/end handles on the waveform to select excerpt(s)</span>
+              <span class="tag mono">Selected: ${fmtSec(totalSelected)} across ${editorState.ranges.length} range(s)</span>
+            </div>
+            <div class="editor-timeline" id="editorTimeline">
+              <div class="editor-bars">${barsHtml}</div>
+              ${selectionsHtml}
+            </div>
+            <div class="row-between mono muted" style="font-size:11px;margin-top:6px">
+              <span>00:00</span><span>${fmtSec(dur * 0.25)}</span><span>${fmtSec(dur * 0.5)}</span><span>${fmtSec(dur * 0.75)}</span><span>${fmtSec(dur)}</span>
+            </div>
+          </div>
+
+          <div class="row-gap">
+            ${editorState.ranges.map((r, i) => `
+              <div class="editor-range-chip ${i === editorState.activeIdx ? 'tag-strong' : ''}" data-select-range="${i}" style="cursor:pointer">
+                <span class="mono">Clip ${i + 1}: ${fmtSec(r.start)} – ${fmtSec(r.end)}</span>
+                ${editorState.ranges.length > 1 ? `<button type="button" class="btn btn-secondary btn-sm" style="height:22px;padding:0 6px" data-remove-range="${i}">${UI.icon('x', { size: 12 })}</button>` : ''}
+              </div>
+            `).join('')}
+            <button type="button" class="btn btn-secondary btn-sm" id="addRangeBtn">${UI.icon('plus', { size: 14 })}<span>Add range</span></button>
+          </div>
+
+          <div class="form-grid">
+            <div class="form-group">
+              <label class="field-label">Clip ${editorState.activeIdx + 1} start (MM:SS)</label>
+              <input id="edStartInput" class="input mono" value="${fmtSec(active.start)}" />
+            </div>
+            <div class="form-group">
+              <label class="field-label">Clip ${editorState.activeIdx + 1} end (MM:SS)</label>
+              <input id="edEndInput" class="input mono" value="${fmtSec(active.end)}" />
+            </div>
+            <div class="form-group">
+              <label class="field-label">Export title</label>
+              <input id="edTitleInput" class="input" value="${esc(editorState.title)}" />
+            </div>
+            <div class="form-group">
+              <label class="field-label">Export format</label>
+              <select id="edFormatSelect" class="select">
+                <option value="mp3" ${editorState.format === 'mp3' ? 'selected' : ''}>MP3 Audio Clip (.mp3)${hasStreamableAudio ? '' : ' — no audio file'}</option>
+                <option value="md" ${editorState.format === 'md' ? 'selected' : ''}>Markdown Excerpt (.md)</option>
+                <option value="txt" ${editorState.format === 'txt' ? 'selected' : ''}>Plain Text Transcript (.txt)</option>
+                <option value="html" ${editorState.format === 'html' ? 'selected' : ''}>Standalone HTML Report (.html)</option>
+                <option value="json" ${editorState.format === 'json' ? 'selected' : ''}>JSON Clip Bundle (.json)</option>
+              </select>
+            </div>
+          </div>
+
+          ${presetButtons ? `<div><span class="field-label">Quick select from topics &amp; bookmarks</span><div class="row-gap">${presetButtons}</div></div>` : ''}
+
+          <div class="editor-check-grid">
+            ${UI.checkboxHtml({ id: 'edIncTranscript', label: 'Include transcript lines', description: `${matchedSegs.length} segment(s) in range`, checked: editorState.includeTranscript })}
+            ${UI.checkboxHtml({ id: 'edIncBookmarks', label: 'Include bookmarks & notes', description: `${matchedMarkers.length} bookmark(s) in range`, checked: editorState.includeBookmarks })}
+            ${UI.checkboxHtml({ id: 'edIncSummary', label: 'Include AI overview', description: 'Attach call context header', checked: editorState.includeSummary })}
+          </div>
+
+          <div class="subcard">
+            <div class="row-between" style="margin-bottom:8px">
+              <span class="item-title">Excerpt preview</span>
+              <span class="mono muted" style="font-size:12px">${matchedSegs.length} turn(s) · ${matchedMarkers.length} bookmark(s)</span>
+            </div>
+            <div class="stack" style="max-height:170px;overflow-y:auto">
+              ${matchedSegs.length > 0
+                ? matchedSegs.map(s => `<div class="snippet-row"><span class="tag mono">${fmtSec(s.start)}</span><strong style="color:var(--text-primary)">${esc(s.speaker)}:</strong><span>${esc(s.text)}</span></div>`).join('')
+                : '<p class="muted" style="font-size:12px">No transcript segments fall inside this range yet.</p>'}
+            </div>
+          </div>
+
+          <div class="row-between">
+            <span class="muted" style="font-size:12px">Multi-range MP3 clips are concatenated seamlessly via FFmpeg.</span>
+            <button type="button" class="btn btn-primary" id="exportClipBtn">${UI.icon('download', { size: 15 })}<span>Export selected excerpt</span></button>
+          </div>
+        </div>
+      `;
+
+      UI.enhanceSelects(host);
+
+      // Drag handles on timeline
+      const tl = $('editorTimeline');
+      tl.querySelectorAll('.editor-handle').forEach(handle => {
+        handle.onpointerdown = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const which = handle.dataset.handle;
+          handle.setPointerCapture(e.pointerId);
+          const onMove = (ev) => {
+            const rect = tl.getBoundingClientRect();
+            const ratio = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width));
+            const sec = Math.round(ratio * dur);
+            const cur = editorState.ranges[editorState.activeIdx];
+            if (which === 'start') cur.start = Math.max(0, Math.min(cur.end - 2, sec));
+            else cur.end = Math.min(dur, Math.max(cur.start + 2, sec));
+            renderEditor();
+          };
+          const onUp = () => {
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+          };
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
+        };
+      });
+
+      $('edStartInput').onchange = (e) => {
+        const cur = editorState.ranges[editorState.activeIdx];
+        cur.start = Math.max(0, Math.min(cur.end - 1, parseTimeInput(e.target.value, cur.start)));
+        renderEditor();
+      };
+      $('edEndInput').onchange = (e) => {
+        const cur = editorState.ranges[editorState.activeIdx];
+        cur.end = Math.min(dur, Math.max(cur.start + 1, parseTimeInput(e.target.value, cur.end)));
+        renderEditor();
+      };
+      $('edTitleInput').oninput = (e) => { editorState.title = e.target.value; };
+      $('edFormatSelect').onchange = (e) => { editorState.format = e.target.value; };
+      $('edIncTranscript').onchange = (e) => { editorState.includeTranscript = e.target.checked; };
+      $('edIncBookmarks').onchange = (e) => { editorState.includeBookmarks = e.target.checked; };
+      $('edIncSummary').onchange = (e) => { editorState.includeSummary = e.target.checked; };
+
+      $('addRangeBtn').onclick = () => {
+        const last = editorState.ranges[editorState.ranges.length - 1];
+        const nextStart = Math.min(dur - 10, (last?.end || 0) + 10);
+        const nextEnd = Math.min(dur, nextStart + Math.max(15, Math.round(dur * 0.2)));
+        editorState.ranges.push({ start: Math.max(0, nextStart), end: Math.max(nextStart + 5, nextEnd) });
+        editorState.activeIdx = editorState.ranges.length - 1;
+        renderEditor();
+      };
+
+      host.querySelectorAll('[data-select-range]').forEach(chip => {
+        chip.onclick = (e) => {
+          if (e.target.closest('[data-remove-range]')) return;
+          editorState.activeIdx = Number(chip.dataset.selectRange);
+          renderEditor();
+        };
+      });
+      host.querySelectorAll('[data-remove-range]').forEach(btn => {
+        btn.onclick = (e) => {
+          e.stopPropagation();
+          const idx = Number(btn.dataset.removeRange);
+          editorState.ranges.splice(idx, 1);
+          editorState.activeIdx = Math.max(0, Math.min(editorState.activeIdx, editorState.ranges.length - 1));
+          renderEditor();
+        };
+      });
+      host.querySelectorAll('[data-preset-start]').forEach(btn => {
+        btn.onclick = () => {
+          editorState.ranges[editorState.activeIdx] = {
+            start: Number(btn.dataset.presetStart),
+            end: Number(btn.dataset.presetEnd)
+          };
+          renderEditor();
+        };
+      });
+
+      $('exportClipBtn').onclick = async () => {
+        const btn = $('exportClipBtn');
+        btn.disabled = true;
+        try {
+          const res = await fetch(`/api/recordings/${encodeURIComponent(rec.id)}/clip`, {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              ranges: editorState.ranges,
+              format: editorState.format,
+              includeTranscript: editorState.includeTranscript,
+              includeBookmarks: editorState.includeBookmarks,
+              includeSummary: editorState.includeSummary,
+              title: editorState.title
+            })
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.error || `Export failed (HTTP ${res.status})`);
+          }
+          const blob = await res.blob();
+          const cd = res.headers.get('content-disposition') || '';
+          const match = cd.match(/filename="([^"]+)"/);
+          const filename = match ? match[1] : `${rec.id}-clip.${editorState.format}`;
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+          showToast(`Exported ${filename}`);
+        } catch (err) {
+          showToast(err.message);
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    }
+
+    renderEditor();
+  }
+
+  // ---- View: Live Voice & Live Bookmarks ----
   async function renderLive() {
+    stopLivePolling();
     const gid = state.selectedGuildId || state.guilds[0]?.id;
     if (!gid) {
-      $('viewRoot').innerHTML = '<div class="empty-state">No servers connected</div>';
+      $('viewRoot').innerHTML = `<div class="empty-state">${UI.icon('headset', { size: 24 })}<span>No servers connected</span></div>`;
       return;
     }
     const [live, channels] = await Promise.all([
@@ -862,20 +1684,66 @@
     ]);
 
     const rec = live.recording;
+    const liveMarkers = rec.active ? (rec.markers || []) : [];
+
+    const liveBookmarksHtml = rec.active
+      ? `<section class="section">
+          <div class="section-head">
+            <h2 class="head-with-icon">${UI.icon('bookmark', { size: 16 })}<span>Live bookmarks (${liveMarkers.length})</span></h2>
+            <span class="tag mono">Syncs automatically · Saved to PostgreSQL when call ends</span>
+          </div>
+          <form id="liveMarkForm" class="stack" style="gap:10px;margin-bottom:14px">
+            <div class="row-gap">
+              <input id="liveMarkLabel" class="input" style="flex:1;min-width:200px" placeholder="Bookmark this live moment..." required />
+              <button type="submit" class="btn btn-primary btn-sm">${UI.icon('pin', { size: 14 })}<span>Mark now (${esc(rec.durationStr)})</span></button>
+            </div>
+            <textarea id="liveMarkNote" class="textarea" style="min-height:54px" placeholder="Optional note for this live bookmark..."></textarea>
+            ${UI.checkboxHtml({ id: 'liveMarkPin', label: 'Save to Dashboard when call finishes', checked: true })}
+          </form>
+          <div class="stack">
+            ${liveMarkers.length > 0
+              ? liveMarkers.map((m, idx) => `
+                  <div class="bm-card ${m.pinned ? 'pinned' : ''}">
+                    <div class="row-between">
+                      <div class="row-gap">
+                        <span class="tag tag-strong mono">${esc(m.timestampStr)}</span>
+                        <span class="item-title">${esc(m.label)}</span>
+                        <span class="tag">${esc(m.markedBy || 'User')}</span>
+                      </div>
+                      <div class="row-gap">
+                        <button type="button" class="btn btn-secondary btn-sm btn-pin ${m.pinned ? 'pinned' : ''}" data-live-bm-pin="${idx}" data-pinned="${m.pinned ? '1' : '0'}">
+                          ${UI.icon('pin', { size: 13 })}
+                          <span>${m.pinned ? 'Pinned' : 'Pin'}</span>
+                        </button>
+                        <button type="button" class="btn btn-secondary btn-sm" data-live-bm-edit="${idx}">${UI.icon('edit', { size: 13 })}<span>Note</span></button>
+                      </div>
+                    </div>
+                    ${m.note ? `<div class="bm-note">${esc(m.note)}</div>` : ''}
+                    <form class="bm-note-form hidden" data-live-bm-form="${idx}">
+                      <textarea class="textarea" name="note" placeholder="Add or update note...">${esc(m.note || '')}</textarea>
+                      <button type="submit" class="btn btn-primary btn-sm" style="align-self:flex-start">${UI.icon('saved', { size: 14 })}<span>Save note</span></button>
+                    </form>
+                  </div>
+                `).join('')
+              : '<p class="muted">No live bookmarks yet — click Mark now or run /mark in Discord.</p>'}
+          </div>
+        </section>`
+      : '';
+
     const recBlock = rec.active
       ? `<div class="live-banner">
           <div>
-            <div class="item-title">${rec.paused ? 'Recording paused' : 'Recording active'} · #${esc(rec.channelName)}</div>
-            <div class="page-sub mono">${esc(rec.durationStr)} · ${rec.mode} · ${rec.participants.length} participant(s) · ${rec.markers.length} marker(s)</div>
+            <div class="item-title head-with-icon">${UI.icon('radio', { size: 16 })}<span>${rec.paused ? 'Recording paused' : 'Recording active'} · #${esc(rec.channelName)}</span></div>
+            <div class="page-sub mono">${esc(rec.durationStr)} · ${rec.mode} · ${rec.participants.length} participant(s) · ${liveMarkers.length} live bookmark(s)</div>
           </div>
           <div class="row-gap">
-            <button class="btn btn-secondary btn-sm" data-live-rec="${esc(gid)}" data-act="${rec.paused ? 'resume' : 'pause'}">${rec.paused ? 'Resume' : 'Pause'}</button>
-            <button class="btn btn-secondary btn-sm" data-live-rec="${esc(gid)}" data-act="mark">Mark</button>
-            <button class="btn btn-primary btn-sm" data-live-rec="${esc(gid)}" data-act="stop">Stop</button>
+            <button class="btn btn-secondary btn-sm" data-live-rec="${esc(gid)}" data-act="${rec.paused ? 'resume' : 'pause'}">${UI.icon(rec.paused ? 'play' : 'pause', { size: 14 })}<span>${rec.paused ? 'Resume' : 'Pause'}</span></button>
+            <button class="btn btn-primary btn-sm" data-live-rec="${esc(gid)}" data-act="stop">${UI.icon('stop', { size: 14 })}<span>Stop</span></button>
           </div>
-        </div>`
+        </div>
+        ${liveBookmarksHtml}`
       : `<section class="section">
-          <div class="section-head"><h2>Start on-demand recording</h2><span class="tag">1 active recording per server</span></div>
+          <div class="section-head"><h2 class="head-with-icon">${UI.icon('radio', { size: 16 })}<span>Start on-demand recording</span></h2><span class="tag">1 active recording per server</span></div>
           <form id="startRecForm" class="form-grid">
             <div class="form-group">
               <label class="field-label">Voice channel</label>
@@ -891,7 +1759,7 @@
               </select>
             </div>
             <div class="form-group" style="justify-content:flex-end">
-              <button type="submit" class="btn btn-primary">Start recording</button>
+              <button type="submit" class="btn btn-primary">${UI.icon('play', { size: 14 })}<span>Start recording</span></button>
             </div>
           </form>
         </section>`;
@@ -901,7 +1769,7 @@
           <div class="subcard">
             <div class="row-between">
               <div>
-                <div class="item-title">${esc(o.name)}</div>
+                <div class="item-title head-with-icon">${UI.icon('headset', { size: 15 })}<span>${esc(o.name)}</span></div>
                 <div class="page-sub">Owner: ${esc(o.ownerName)} · ${o.memberCount}${o.userLimit > 0 ? `/${o.userLimit}` : ''} members</div>
               </div>
               <div class="tag-row">
@@ -909,20 +1777,20 @@
               </div>
             </div>
             <div class="row-gap" style="margin-top:12px">
-              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="lock">${o.isConnectLocked ? 'Unlock' : 'Lock'}</button>
-              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="hide">${o.isViewHidden ? 'Unhide' : 'Hide'}</button>
-              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="rename">Rename</button>
-              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="limit">Limit</button>
-              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="delete">Delete</button>
+              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="lock">${UI.icon('lock', { size: 13 })}<span>${o.isConnectLocked ? 'Unlock' : 'Lock'}</span></button>
+              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="hide">${UI.icon('eye', { size: 13 })}<span>${o.isViewHidden ? 'Unhide' : 'Hide'}</span></button>
+              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="rename">${UI.icon('edit', { size: 13 })}<span>Rename</span></button>
+              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="limit">${UI.icon('users', { size: 13 })}<span>Limit</span></button>
+              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="delete">${UI.icon('trash', { size: 13 })}<span>Delete</span></button>
             </div>
           </div>
         `).join('')
-      : '<div class="empty-state">No active personal offices right now</div>';
+      : `<div class="empty-state">${UI.icon('headset', { size: 22 })}<span>No active personal offices right now</span></div>`;
 
     const skelsHtml = live.skeletons.length > 0
       ? live.skeletons.map(s => `
           <div class="compact-row">
-            <span class="item-title">${esc(s.name)}</span>
+            <span class="item-title head-with-icon">${UI.icon('cube', { size: 15 })}<span>${esc(s.name)}</span></span>
             <span class="tag mono">${s.memberCount}${s.userLimit > 0 ? `/${s.userLimit}` : ''} members</span>
           </div>
         `).join('')
@@ -930,16 +1798,64 @@
 
     $('viewRoot').innerHTML = `
       <div class="page-head">
-        <div><h1>Live voice</h1><div class="page-sub">Real-time control over active offices, skeletons, and recordings</div></div>
-        <button class="btn btn-secondary btn-sm" id="refreshLiveBtn">Refresh</button>
+        <div>
+          <h1 class="head-with-icon">${UI.icon('headset', { size: 22 })}<span>Live voice</span></h1>
+          <div class="page-sub">Real-time control over active offices, skeletons, recordings, and live bookmarks</div>
+        </div>
+        <button class="btn btn-secondary btn-sm" id="refreshLiveBtn">${UI.icon('reset', { size: 14 })}<span>Refresh</span></button>
       </div>
       ${recBlock}
-      <section class="section"><div class="section-head"><h2>Active personal offices (${live.offices.length})</h2></div><div class="grid-2">${officesHtml}</div></section>
-      <section class="section"><div class="section-head"><h2>Generated skeleton channels (${live.skeletons.length})</h2></div><div class="stack">${skelsHtml}</div></section>
+      <section class="section"><div class="section-head"><h2 class="head-with-icon">${UI.icon('briefcase', { size: 16 })}<span>Active personal offices (${live.offices.length})</span></h2></div><div class="grid-2">${officesHtml}</div></section>
+      <section class="section"><div class="section-head"><h2 class="head-with-icon">${UI.icon('cube', { size: 16 })}<span>Generated skeleton channels (${live.skeletons.length})</span></h2></div><div class="stack">${skelsHtml}</div></section>
     `;
 
+    UI.enhanceSelects($('viewRoot'));
     $('refreshLiveBtn').onclick = () => renderLive();
     bindLiveRecButtons();
+
+    if ($('liveMarkForm')) {
+      $('liveMarkForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const label = $('liveMarkLabel').value.trim();
+        const note = $('liveMarkNote').value.trim();
+        const pinned = $('liveMarkPin').checked;
+        if (!label) return;
+        await api(`/api/guilds/${encodeURIComponent(gid)}/recording/control`, {
+          method: 'POST',
+          body: { action: 'mark', label, note, pinned }
+        });
+        showToast('Live bookmark added');
+        await loadBootstrap();
+        renderLive();
+      };
+    }
+
+    document.querySelectorAll('[data-live-bm-pin]').forEach(btn => {
+      btn.onclick = async () => {
+        const nextPinned = btn.dataset.pinned !== '1';
+        await api(`/api/guilds/${encodeURIComponent(gid)}/recording/control`, {
+          method: 'POST',
+          body: { action: 'update_mark', index: Number(btn.dataset.liveBmPin), pinned: nextPinned }
+        });
+        renderLive();
+      };
+    });
+    document.querySelectorAll('[data-live-bm-edit]').forEach(btn => {
+      btn.onclick = () => {
+        document.querySelector(`[data-live-bm-form="${btn.dataset.liveBmEdit}"]`)?.classList.toggle('hidden');
+      };
+    });
+    document.querySelectorAll('[data-live-bm-form]').forEach(form => {
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        await api(`/api/guilds/${encodeURIComponent(gid)}/recording/control`, {
+          method: 'POST',
+          body: { action: 'update_mark', index: Number(form.dataset.liveBmForm), note: form.querySelector('[name="note"]').value.trim() }
+        });
+        showToast('Live bookmark note updated');
+        renderLive();
+      };
+    });
 
     if ($('startRecForm')) {
       $('startRecForm').onsubmit = async (e) => {
@@ -979,6 +1895,16 @@
         } catch (err) { showToast(err.message); }
       };
     });
+
+    // Auto-refresh live bookmarks when recording is active (paused while typing)
+    if (rec.active) {
+      livePollTimer = setInterval(() => {
+        const activeTag = document.activeElement?.tagName;
+        if (state.route === 'live' && activeTag !== 'INPUT' && activeTag !== 'TEXTAREA') {
+          renderLive();
+        }
+      }, 6000);
+    }
   }
 
   function bindLiveRecButtons() {
@@ -987,13 +1913,16 @@
         const gid = btn.dataset.liveRec;
         const action = btn.dataset.act;
         let label = '';
+        let note = '';
         if (action === 'mark') {
-          label = prompt('Bookmark label (optional):', '') ?? '';
+          label = prompt('Bookmark label:', '') ?? '';
+          if (!label.trim()) return;
+          note = prompt('Optional note (leave empty to skip):', '') ?? '';
         }
         try {
           await api(`/api/guilds/${encodeURIComponent(gid)}/recording/control`, {
             method: 'POST',
-            body: { action, label }
+            body: { action, label, note, pinned: action === 'mark' }
           });
           showToast(`Recording: ${action}`);
           await loadBootstrap();
@@ -1007,7 +1936,7 @@
   async function renderSettings() {
     const gid = state.selectedGuildId || state.guilds[0]?.id;
     if (!gid) {
-      $('viewRoot').innerHTML = '<div class="empty-state">Select a server to edit settings</div>';
+      $('viewRoot').innerHTML = `<div class="empty-state">${UI.icon('toggle-left', { size: 24 })}<span>Select a server to edit settings</span></div>`;
       return;
     }
 
@@ -1023,7 +1952,7 @@
       ? cfg.offices.triggers.map(tr => `
           <div class="compact-row">
             <span><strong>#${esc(voiceMap.get(tr.channelId) || tr.channelId)}</strong> · <span class="mono">${esc(tr.nameFormat || s.officeNameFormat)}</span></span>
-            <button class="btn btn-secondary btn-sm" data-del-trigger="${esc(tr.channelId)}" type="button">Remove</button>
+            <button class="btn btn-secondary btn-sm" data-del-trigger="${esc(tr.channelId)}" type="button">${UI.icon('trash', { size: 13 })}<span>Remove</span></button>
           </div>
         `).join('')
       : '<p class="muted">No office triggers configured</p>';
@@ -1032,7 +1961,7 @@
       ? cfg.skeletons.map(sk => `
           <div class="compact-row">
             <span><strong>#${esc(voiceMap.get(sk.templateId) || sk.templateId)}</strong></span>
-            <button class="btn btn-secondary btn-sm" data-del-template="${esc(sk.templateId)}" type="button">Remove</button>
+            <button class="btn btn-secondary btn-sm" data-del-template="${esc(sk.templateId)}" type="button">${UI.icon('trash', { size: 13 })}<span>Remove</span></button>
           </div>
         `).join('')
       : '<p class="muted">No skeleton templates configured</p>';
@@ -1053,12 +1982,15 @@
 
     $('viewRoot').innerHTML = `
       <div class="page-head">
-        <div><h1>Settings</h1><div class="page-sub">All changes persist in PostgreSQL and apply live without restarting the bot</div></div>
+        <div>
+          <h1 class="head-with-icon">${UI.icon('toggle-left', { size: 22 })}<span>Settings</span></h1>
+          <div class="page-sub">All changes persist in PostgreSQL and apply live without restarting the bot</div>
+        </div>
       </div>
 
       <form id="settingsForm" class="stack" style="gap:24px">
         <section class="section">
-          <div class="section-head"><h2>General &amp; recording</h2></div>
+          <div class="section-head"><h2 class="head-with-icon">${UI.icon('sliders', { size: 16 })}<span>General &amp; recording</span></h2></div>
           <div class="form-grid">
             <div class="form-group">
               <label class="field-label">Language</label>
@@ -1103,7 +2035,7 @@
         </section>
 
         <section class="section">
-          <div class="section-head"><h2>Dynamic channels &amp; rate limits</h2></div>
+          <div class="section-head"><h2 class="head-with-icon">${UI.icon('flash', { size: 16 })}<span>Dynamic channels &amp; rate limits</span></h2></div>
           <div class="form-grid">
             <div class="form-group">
               <label class="field-label">Default office name format</label>
@@ -1139,41 +2071,47 @@
             </div>
           </div>
           <div style="margin-top:16px">
-            <button type="submit" class="btn btn-primary">Save settings</button>
+            <button type="submit" class="btn btn-primary">${UI.icon('saved', { size: 15 })}<span>Save settings</span></button>
           </div>
         </section>
       </form>
 
       <div class="grid-2">
         <section class="section">
-          <div class="section-head"><h2>Office triggers</h2></div>
+          <div class="section-head"><h2 class="head-with-icon">${UI.icon('briefcase', { size: 16 })}<span>Office triggers</span></h2></div>
           <form id="addTriggerForm" class="row-gap" style="margin-bottom:12px">
-            <select id="newTriggerChannel" class="select" style="flex:1">
-              ${channels.voice.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}
-            </select>
-            <input id="newTriggerFormat" class="input" style="flex:1" placeholder="Optional format: Room - {username}" />
-            <button type="submit" class="btn btn-secondary btn-sm">Add</button>
+            <div style="flex:1;min-width:160px">
+              <select id="newTriggerChannel" class="select">
+                ${channels.voice.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}
+              </select>
+            </div>
+            <input id="newTriggerFormat" class="input" style="flex:1;min-width:160px" placeholder="Optional format: Room - {username}" />
+            <button type="submit" class="btn btn-secondary btn-sm">${UI.icon('plus', { size: 14 })}<span>Add</span></button>
           </form>
           <div class="stack">${triggersHtml}</div>
         </section>
 
         <section class="section">
-          <div class="section-head"><h2>Skeleton templates</h2></div>
+          <div class="section-head"><h2 class="head-with-icon">${UI.icon('cube', { size: 16 })}<span>Skeleton templates</span></h2></div>
           <form id="addTemplateForm" class="row-gap" style="margin-bottom:12px">
-            <select id="newTemplateChannel" class="select" style="flex:1">
-              ${channels.voice.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}
-            </select>
-            <button type="submit" class="btn btn-secondary btn-sm">Add</button>
+            <div style="flex:1;min-width:160px">
+              <select id="newTemplateChannel" class="select">
+                ${channels.voice.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')}
+              </select>
+            </div>
+            <button type="submit" class="btn btn-secondary btn-sm">${UI.icon('plus', { size: 14 })}<span>Add</span></button>
           </form>
           <div class="stack">${templatesHtml}</div>
         </section>
       </div>
 
       <section class="section">
-        <div class="section-head"><h2>Temporary blacklist</h2></div>
+        <div class="section-head"><h2 class="head-with-icon">${UI.icon('lock', { size: 16 })}<span>Temporary blacklist</span></h2></div>
         <div class="stack">${blacklistHtml}</div>
       </section>
     `;
+
+    UI.enhanceSelects($('viewRoot'));
 
     $('settingsForm').onsubmit = async (e) => {
       e.preventDefault();
@@ -1250,17 +2188,20 @@
   }
 
   async function renderCurrentRoute() {
+    stopLivePolling();
     parseHash();
     highlightNav();
     try {
       if (state.route === 'overview') await renderOverview();
       else if (state.route === 'recordings') await renderRecordings();
       else if (state.route === 'recording-detail') await renderRecordingDetail();
+      else if (state.route === 'knowledge') await renderKnowledge();
+      else if (state.route === 'bookmarks') await renderBookmarks();
       else if (state.route === 'live') await renderLive();
       else if (state.route === 'settings') await renderSettings();
     } catch (err) {
       if (err.message !== 'Unauthorized') {
-        $('viewRoot').innerHTML = `<div class="empty-state"><div>${esc(err.message)}</div></div>`;
+        $('viewRoot').innerHTML = `<div class="empty-state">${UI.icon('bug', { size: 24 })}<div>${esc(err.message)}</div></div>`;
       }
     }
   }
@@ -1269,13 +2210,25 @@
   async function init() {
     const savedTheme = localStorage.getItem('dc_theme') || 'dark';
     document.documentElement.setAttribute('data-theme', savedTheme);
-    $('themeToggle').textContent = savedTheme === 'dark' ? 'Light mode' : 'Dark mode';
+    $('themeToggleLabel').textContent = savedTheme === 'dark' ? 'Light' : 'Dark';
 
     $('themeToggle').onclick = () => {
       const next = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
       document.documentElement.setAttribute('data-theme', next);
       localStorage.setItem('dc_theme', next);
-      $('themeToggle').textContent = next === 'dark' ? 'Light mode' : 'Dark mode';
+      $('themeToggleLabel').textContent = next === 'dark' ? 'Light' : 'Dark';
+    };
+
+    const syncSoundUi = () => {
+      const on = UI.isSoundEnabled();
+      $('soundToggleLabel').textContent = on ? 'SFX on' : 'Muted';
+      UI.setSoundEnabled(on);
+    };
+    syncSoundUi();
+    $('soundToggle').onclick = () => {
+      UI.setSoundEnabled(!UI.isSoundEnabled());
+      syncSoundUi();
+      showToast(UI.isSoundEnabled() ? 'Jiggicons hover sound enabled' : 'Jiggicons sound muted');
     };
 
     $('discordLoginBtn').onclick = async () => {

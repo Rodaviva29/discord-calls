@@ -5,20 +5,22 @@ const { handleApiRequest } = require('./api');
 const auth = require('./auth');
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
+const JIGGICONS_DIR = path.resolve(__dirname, '../../node_modules/jiggicons');
 
 const MIME_TYPES = {
     '.html': 'text/html; charset=utf-8',
     '.css': 'text/css; charset=utf-8',
     '.js': 'application/javascript; charset=utf-8',
+    '.mjs': 'application/javascript; charset=utf-8',
     '.json': 'application/json; charset=utf-8',
     '.svg': 'image/svg+xml',
     '.png': 'image/png',
     '.ico': 'image/x-icon'
 };
 
-function serveStaticFile(res, filePath) {
+function serveStaticFile(res, filePath, rootDir = PUBLIC_DIR) {
     const resolved = path.resolve(filePath);
-    if (!resolved.startsWith(PUBLIC_DIR) || !fs.existsSync(resolved)) {
+    if (!resolved.startsWith(rootDir) || !fs.existsSync(resolved)) {
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
         return res.end('Not Found');
     }
@@ -45,6 +47,17 @@ function createWebServer(client) {
 
             if (urlObj.pathname.startsWith('/api/')) {
                 return await handleApiRequest(req, res, urlObj, client);
+            }
+
+            // Serve bundled jiggicons runtime & icons locally for zero-CDN animated SVGs
+            if (urlObj.pathname.startsWith('/vendor/jiggicons/')) {
+                const subRel = urlObj.pathname.slice('/vendor/jiggicons/'.length);
+                const candidate = path.resolve(JIGGICONS_DIR, subRel);
+                if (candidate.startsWith(JIGGICONS_DIR) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+                    return serveStaticFile(res, candidate, JIGGICONS_DIR);
+                }
+                res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+                return res.end('Not Found');
             }
 
             if (urlObj.pathname === '/' || urlObj.pathname === '/index.html') {
