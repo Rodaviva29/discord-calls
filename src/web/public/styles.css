@@ -126,7 +126,6 @@ body {
 }
 .auth-topbar .pop-seg {
   background: var(--surface);
-  box-shadow: var(--shadow-card);
 }
 .auth-card {
   width: 100%;
@@ -138,10 +137,10 @@ body {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  box-shadow: 0 24px 64px -18px rgba(0, 0, 0, 0.6), var(--btn-highlight);
+  box-shadow: none;
 }
 [data-theme="light"] .auth-card {
-  box-shadow: 0 20px 50px -16px rgba(0, 0, 0, 0.14), 0 0 0 1px rgba(17, 17, 19, 0.05);
+  box-shadow: none;
 }
 .auth-card h1 { font-size: 24px; font-weight: 400; }
 .auth-desc { font-size: 13.5px; color: var(--text-secondary); line-height: 1.55; }
