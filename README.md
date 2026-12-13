@@ -2,11 +2,12 @@
 
 ![Discord Calls Banner](./assets/banner.png)
 
-**Dynamic voice channels, interactive control panel, multi-track call recording, pause/resume, timestamp bookmarks, interactive HTML call intelligence reports, and versatile AI summaries for Discord.**
+**Dynamic voice channels, multi-bot simultaneous call recording, closed-book AI Agent, semantic RAG & reranking, interactive Web Control Panel, FFmpeg clip editor, cross-call Knowledge Graph, and Developer REST API for Discord.**
 
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![discord.js](https://img.shields.io/badge/discord.js-v14-5865F2?logo=discord&logoColor=white)](https://discord.js.org/)
-[![AI Providers](https://img.shields.io/badge/AI-Groq%20%7C%20OpenAI%20%7C%20Gemini%20%7C%20Ollama-111111)](#ai-providers)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![AI Providers](https://img.shields.io/badge/AI-Groq%20%7C%20OpenAI%20%7C%20Gemini%20%7C%20Voyage%20%7C%20Ollama-111111)](#ai-embeddings--reranking-providers)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white)](./docker-compose.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
@@ -23,40 +24,37 @@
 - **Auto-Cleanup & Recovery** — Empty offices are deleted after a configurable delay, and orphan channels are cleanly handled on startup.
 
 ### Auto-Scaling Skeleton Channels
-- **Dynamic Scaling** — Mark any voice channel as a template (`Lobby #1`). Whenever all channels in the group are occupied, the bot automatically creates `#2`, `#3`, and so on (inheriting bitrate, user limit, and permissions).
+- **Dynamic Scaling & Custom Numbering** — Mark any voice channel as a template (`Lobby #1`). Whenever all channels in the group are occupied, the bot automatically creates `#2`, `#3`, and so on (inheriting bitrate, user limit, and permissions) using configurable formats (`{baseName} #{number}`, `{baseName} {number:02}`, `{baseName} {roman}`, etc.).
 - **Automatic Pruning & Renumbering** — Excess empty channels are cleaned up while keeping at least one available room open.
 
-### Call Recording, Live Controls & HTML Call Intelligence Reports
-- **Automatic & On-Demand Recording** — Record a configured voice channel automatically on join (`/record setup`), or start an ad-hoc session on any voice channel with `/record start` *(subject to Discord's limit of 1 active voice connection per server at a time)*.
-- **Pause & Resume (`/pause`, `/resume`, Context Menu)** — Pause and resume an active recording without disconnecting or introducing audio drift. Available via slash commands and right-click User Context Menu.
-- **Important Timestamp Bookmarks (`/mark`, Context Menu)** — Bookmark key moments live during a call via `/mark [label]` or by right-clicking any user or message (`Mark Timestamp`). Bookmarks appear in the AI summary, timeline graph, and final report.
+### Call Recording, Multi-Bot Orchestration & Audio Transcription
+- **Multi-Bot Simultaneous Recording Fleet** — Overcome Discord's 1-voice-channel-per-bot limit by registering worker bots (tokens encrypted at rest with AES-256-GCM in PostgreSQL) and dispatching simultaneous recordings across multiple voice channels in the same server from one unified panel.
+- **Automatic & On-Demand Recording** — Record a configured voice channel automatically on join (`/record setup`), or start an ad-hoc session on any voice channel with `/record start` or from the Web Panel.
+- **Pause, Resume & Live Bookmarks** — Seamlessly pause/resume (`/pause`, `/resume`, Context Menu) without drift, and bookmark important moments live (`/mark [label]`, Context Menu, or Web Panel) with notes and dashboard pinning.
+- **Message Context Menu: `Transcribe Audio`** — Right-click any Discord voice message or uploaded audio attachment (`.ogg`, `.mp3`, `.wav`, `.m4a`, `.flac`, `.webm`, `.opus`) to convert via FFmpeg, transcribe with the configured AI provider, and automatically log the event in Audit Logs.
 - **Speaker-Aware Transcripts (Diarization)** — Each active speaker is captured on an isolated PCM track and transcribed with timestamps to produce chronological `[MM:SS] Speaker: ...` transcripts.
-- **Consistent Modern HTML Report (`call-report.html`)** — Every finished recording generates a clean, self-contained, offline-ready HTML report (dark/light mode, print-friendly) with a consistent executive layout:
-  - **KPI Overview** — Duration, participants, word count, active speech, bookmarks, and pauses
-  - **Graphs** — Speaking share donut chart + speaking activity over time area graph with bookmark markers
-  - **Speaker Timeline** — Multi-track visual timeline showing when each participant spoke
-  - **Speaker Insights** — Per-speaker talk time, share %, turns, speaking pace (WPM), role, and AI contribution summary
-  - **Topics, Decisions & Action Items** — Structured cards with owners, timestamps, and priorities
-  - **Emotions & Call Tone** — Overall sentiment score, positive/neutral/concerned distribution bar, per-speaker tone breakdown, and key emotional moments
-  - **Searchable Transcript** — Live keyword search and speaker filter pills
-- **Configurable Recording Storage (`/record storage`, `RECORDINGS_DIR`, & S3/R2/MinIO)** — Choose per server between `catbox` upload, **S3-compatible object storage** (`s3` / `s3-local` — AWS S3, Cloudflare R2, MinIO, Backblaze B2, DigitalOcean Spaces with zero extra dependencies, custom CDN URLs, or automatic SigV4 presigned links for private buckets), `discord` native attachments (`<= 8 MB`), `local` disk storage, or `both` (upload + permanent local archive). Uploads MP3, `call-report.html`, and `meeting-notes.md` together cleanly.
-- **Graceful Shutdown** — Handles `SIGINT`/`SIGTERM` cleanly to finalize active recordings before container restarts.
+- **Self-Contained HTML Reports (`call-report.html`)** — Offline-ready monochrome executive report with KPI overview, speaking share & activity graphs, drag-scrubbing Speaker Timeline, Speaker Insights, Topics, Decisions, Action Items, Emotions/Sentiment, and searchable transcript.
+- **Configurable Recording Storage (`catbox`, `s3`, `s3-local`, `discord`, `local`, `both`)** — Zero-dependency S3-compatible uploader (AWS S3, Cloudflare R2, MinIO, Backblaze B2, DigitalOcean Spaces) with custom CDN URLs or automatic SigV4 presigned links.
 
-### PostgreSQL Database & Web Control Panel with Better Auth (`feat/web-panel-db`)
-- **PostgreSQL Persistence (`pg`)** — Stores per-guild configurations, call recordings, speaker analytics, bookmarked timestamps, transcripts, voice telemetry, and auth sessions in PostgreSQL (auto-initializing tables and migrating any legacy `src/config/guilds/*.json` files on startup). Includes a ready-to-run `postgres:16-alpine` service in `docker-compose.yml`.
-- **Better Auth via Discord OAuth2** — Sign in with your Discord account (`Continue with Discord`), powered by [Better Auth](https://www.better-auth.com/) backed by PostgreSQL:
-  - Add `${BETTER_AUTH_URL}/api/auth/callback/discord` as a **Redirect URI** in your Discord Developer Portal → **OAuth2**.
-  - **Per-Server RBAC** — Signed-in users automatically see and manage only the servers where they hold **Administrator** or **Manage Server** permissions (or all servers if listed in `WEB_PANEL_ADMIN_IDS`).
-- **Web Control Panel (`http://localhost:3000`)** — Monochrome dashboard offering a full interactive alternative to standalone `.html` reports:
-  - **Analytics & Graphs** — 14d/30d call & dynamic channel activity charts, sentiment trend across calls, and a cross-call Top Speakers leaderboard.
-  - **Recordings Explorer & Call Intelligence View** — Full-text search across titles/topics/transcripts, HTTP Range MP3 streaming, drag-scrubbing Speaker Timeline, live bookmark editing, and one-click HTML/Markdown export.
-  - **Live Voice Manager** — Start/pause/resume/mark/stop recordings and manage active Personal Offices (lock, hide, rename, limit, delete) directly from the browser.
-  - **Live Server Settings** — Edit language, multiple office triggers, skeleton templates, storage mode, rate limits, cooldowns, and active blacklist without restarting the bot.
-  - **Direct Discord Links** — Set `BETTER_AUTH_URL` (or `WEB_PANEL_URL`) so Discord posts link straight to each call in the Web Panel (and optionally set `ATTACH_HTML_REPORT=false`).
+### Grounded AI Agent (`/ask` & Multi-Session Web Chat)
+- **Strict Closed-Book Call Q&A** — Answers questions strictly from your recorded calls — covering verbatim transcripts, emotions & sentiment scores, speaker tones, key moments, speaking pace (WPM), topics, decisions, action items, open questions, bookmarks, and call metadata — and refuses off-topic prompts automatically.
+- **Dynamic Full-Context + Hybrid Semantic RAG** — Automatically sends complete call context when within budget (~38k chars), or switches to Hybrid Semantic + Lexical **Reciprocal Rank Fusion (RRF)** with PostgreSQL-cached embeddings (`recording_embeddings`, no `pgvector` extension required) and optional semantic **Reranking** across large call archives.
+- **Follow-Up Aware & Multi-Language (`EN`, `PT`, `ES`)** — Understands cross-language queries and inherits topic context across conversational follow-ups, with clickable speaker + `[MM:SS]` citations that jump straight to the exact moment in the recording.
+- **Zero-AI Graceful Fallback** — Every non-AI feature works 100% offline, and when no AI key is set, the AI Agent falls back to strict extractive archive search with zero hallucinations.
 
-### Multi-Language & Scalable by Design
-- **Built-in i18n (`en`, `pt`, `es`)** — Configure the bot's language per server using `/voice-setup language`, with automatic AI summary language matching.
-- **Multi-Guild Architecture** — Isolated per-guild state, atomic JSON persistence (`src/config/guilds/<guildId>.json`), per-guild rate limiting, and `single` / `multi` / `global` command registration.
+### PostgreSQL Database & Web Control Panel (`feat/web-panel-db`)
+- **PostgreSQL Persistence (`pg`)** — Stores per-guild settings, recordings, transcripts, speaker metrics, bookmarks, chat sessions, worker bots, API keys, embedding cache, audit events, and auth sessions (auto-initializing schema and migrating legacy `src/config/guilds/*.json` files on startup). Includes `postgres:16-alpine` in `docker-compose.yml`.
+- **Better Auth via Discord OAuth2 + Per-Server RBAC** — Clean Discord OAuth2 sign-in with automatic per-server permission checks (**Administrator** or **Manage Server**, plus optional `WEB_PANEL_ADMIN_IDS` super-admins).
+- **Modern Graphite Web Control Panel (`http://localhost:3000`)**:
+  - **Overview & Analytics** — 14d/30d call & dynamic channel activity graphs, sentiment trends, saved bookmarks, system health, and live controls.
+  - **Recordings Explorer & Detail View** — Multi-select filters (Speakers, Modes, Tones, Date, Keyword search), HTTP Range MP3 streaming, real Web Audio PCM waveform Speaker Timeline, full transcript search, and one-click HTML/Markdown export.
+  - **Recording Editor & AI Clip Suggestions** — Pro real-audio waveform trimmer with draggable handles, **Suggest clips** (AI + offline smart highlights from decisions, bookmarks & key moments), and multi-range FFmpeg MP3 / Markdown / HTML / JSON / TXT export.
+  - **Cross-Call Knowledge Graph** — Interactive pan/drag/zoom graph linking Calls, Speakers, Topics, Decisions, and Bookmarks, with a **multi-call filter** (inspect 1 individual call, 2 calls, or any subset) and automatic lexical + semantic topic clustering (preserving merged aliases).
+  - **Bookmarks & Notes Hub** — Filter by call or pinned status, edit notes inline, and jump straight to the exact timestamp.
+  - **Live Voice & Multi-Bot Fleet** — Dedicated tabs for simultaneous multi-bot recordings + live bookmarks, Personal Offices (`Lock/Unlock`, `Hide/Visible`, modal `Rename`, modal `Limit`, `Delete`), and Skeleton Rooms.
+  - **Audit Logs & Rate Limits** — Real-time anti-abuse pressure bars, temporary blacklist management, and filterable audit trail (`recording_*`, `audio_transcribed`, `audio_transcribe_failed`, `call_qa_asked`, `office_*`, `config_*`, `rate_limit_hit`).
+  - **Developer REST API (`/api/v1/*`)** — Generate scoped database API keys (`dc_live_...`), inspect the live OpenAPI 3.1.0 spec at `/api/v1/openapi.json`, and query recordings, bookmarks, analytics, knowledge graphs, logs, fleet status, or `/api/v1/ask` externally.
+  - **Polished UX** — Live **EN / PT** Dashboard language switch, **System / Light / Dark** themes, **Command K** (`Ctrl+K`), stacked swipe-to-dismiss toasters, smooth overlay & tab transitions, and custom dropdowns/modals.
 
 ---
 
@@ -64,19 +62,21 @@
 
 ### Prerequisites
 - [Node.js](https://nodejs.org/) **v20+** (v22 recommended)
+- PostgreSQL 14+ (or Docker Compose with bundled `postgres:16-alpine`)
 - A Discord Bot Token from the [Discord Developer Portal](https://discord.com/developers/applications)
   - Enable **Server Members Intent** (`GuildMembers`) under **Bot → Privileged Gateway Intents**
-- *(Optional)* An API key for Groq, OpenAI, Google Gemini, OpenRouter, or a local Ollama instance for AI transcription and reports
+  - For Web Panel sign-in, add `${BETTER_AUTH_URL}/api/auth/callback/discord` under **OAuth2 → Redirects**
+- *(Optional)* API key(s) for AI transcription, summaries, embeddings, and reranking
 
 ### Option 1 — Run Locally
 
 ```bash
-git clone https://github.com/Rodaviva29/discord-calls.git
+git clone -b feat/web-panel-db https://github.com/Rodaviva29/discord-calls.git
 cd discord-calls
 
 npm install
 cp .env.example .env
-# Edit .env with your DISCORD_TOKEN and preferred settings
+# Edit .env with your DISCORD_TOKEN, DATABASE_URL, Discord OAuth2, and optional AI keys
 
 npm start
 ```
@@ -100,11 +100,12 @@ Recordings, PostgreSQL data, and legacy guild configs are persisted in Docker vo
 
 ---
 
-## AI Providers
+## AI, Embeddings & Reranking Providers
 
-Discord Calls uses a provider-agnostic AI layer powered by Node's native `fetch` — no vendor lock-in. Use a single provider or mix and match separate providers for transcription and analysis.
+Discord Calls uses a completely open, provider-agnostic AI layer powered by Node's native `fetch` — zero vendor lock-in. Mix and match any providers for transcription, analysis/AI Agent, embeddings, and reranking.
 
-| Provider | Env Key | Transcription | Analysis & Summary | Default Models |
+### Transcription & LLM Analysis / AI Agent
+| Provider | Env Key | Transcription | Summary & AI Agent | Default Models |
 | :--- | :--- | :---: | :---: | :--- |
 | **Groq** | `GROQ_API_KEY` | Yes | Yes | `whisper-large-v3-turbo` / `llama-3.3-70b-versatile` |
 | **OpenAI** | `OPENAI_API_KEY` | Yes | Yes | `whisper-1` / `gpt-4o-mini` |
@@ -113,7 +114,18 @@ Discord Calls uses a provider-agnostic AI layer powered by Node's native `fetch`
 | **Ollama (Local)** | `OLLAMA_BASE_URL` | Pair with above | Yes | `llama3.2` |
 | **Custom OpenAI-Compatible** | `AI_BASE_URL` + `AI_API_KEY` | Optional | Yes | Configurable via `AI_MODEL` |
 
-**Example — Mix & Match (Groq Whisper + Gemini analysis):**
+### Semantic RAG Embeddings & Reranking (Optional)
+| Provider | Env Key | Embeddings | Reranker | Default Models |
+| :--- | :--- | :---: | :---: | :--- |
+| **Voyage AI** | `VOYAGE_API_KEY` | Yes | Yes | `voyage-3.5-lite` / `rerank-2-lite` |
+| **Cohere** | `COHERE_API_KEY` | Yes | Yes | `embed-multilingual-v3.0` / `rerank-v3.5` |
+| **Jina AI** | `JINA_API_KEY` | Yes | Yes | `jina-embeddings-v3` / `jina-reranker-v2-base-multilingual` |
+| **OpenAI** | `OPENAI_API_KEY` | Yes | — | `text-embedding-3-small` |
+| **Google Gemini** | `GEMINI_API_KEY` | Yes | — | `gemini-embedding-001` |
+| **Ollama (Local)** | `OLLAMA_BASE_URL` + `OLLAMA_EMBEDDING_MODEL` | Yes | — | `nomic-embed-text` |
+| **Custom / Self-Hosted** | `EMBEDDING_BASE_URL` / `RERANK_BASE_URL` | Yes | Yes | Configurable (TEI, vLLM, BGE, etc.) |
+
+**Example — Mix & Match (Groq Whisper + Gemini LLM + Voyage AI RAG & Rerank):**
 
 ```env
 TRANSCRIPTION_PROVIDER=groq
@@ -121,6 +133,8 @@ GROQ_API_KEY=gsk_...
 
 SUMMARY_PROVIDER=gemini
 GEMINI_API_KEY=AIza...
+
+VOYAGE_API_KEY=pa-...
 ```
 
 ---
@@ -149,7 +163,7 @@ GEMINI_API_KEY=AIza...
 | `/voice-office claim` | Claim ownership of an office whose owner has left. |
 | `/voice-office info` | View current office settings and explicit permission overrides. |
 
-### Call Recording & Live Controls
+### Call Recording, AI Agent & Context Menus
 | Command / Menu | Description |
 | :--- | :--- |
 | `/record setup <channel> <log>` | Configure automatic recording for a voice channel and select a text channel or thread as the archive destination. |
@@ -160,6 +174,8 @@ GEMINI_API_KEY=AIza...
 | `/record status` | Show current recording status (`Recording` / `Paused` / `Idle`), mode, storage, bookmarks, and participants. |
 | `/pause` / `/resume` | Pause or resume the active recording seamlessly without disconnecting. |
 | `/mark [label]` | Bookmark the current recording timestamp with an optional note. |
+| `/ask <question> [recording]` | Ask the closed-book **AI Agent** questions strictly grounded in recorded call transcripts, sentiments, decisions, actions, and bookmarks. |
+| **Right-Click Message → Apps → Transcribe Audio** | Transcribe any Discord voice message or audio file attachment directly in chat (logged in Audit Logs). |
 | **Right-Click User → Apps → Pause / Resume Recording** | Toggle pause/resume directly from the Discord context menu. |
 | **Right-Click User → Apps → Mark Timestamp** | Open a quick modal to bookmark the current timestamp. |
 | **Right-Click Message → Apps → Mark Timestamp** | Bookmark the current timestamp using the message text as the note. |
@@ -178,17 +194,17 @@ GEMINI_API_KEY=AIza...
 | `RECORDINGS_DIR` | No | `./recordings` | Base directory where recordings and local reports are saved |
 | `KEEP_RECORDINGS` | No | `false` | Always preserve local MP3, HTML report, and Markdown notes on disk |
 | `AI_PROVIDER` | No | Auto | Default AI provider (`groq`, `openai`, `gemini`, `openrouter`, `ollama`, `custom`) |
-| `TRANSCRIPTION_PROVIDER` | No | `AI_PROVIDER` | Override provider specifically for audio transcription |
-| `TRANSCRIPTION_LANGUAGE` | No | Auto | Optional ISO-639-1 language hint for transcription |
-| `SUMMARY_PROVIDER` | No | `AI_PROVIDER` | Override provider specifically for call analysis & summaries |
-| `SUMMARY_LANGUAGE` | No | Guild locale | Optional language override for generated analysis |
+| `TRANSCRIPTION_PROVIDER`, `TRANSCRIPTION_LANGUAGE` | No | Auto | Override transcription provider / ISO-639-1 language hint |
+| `SUMMARY_PROVIDER`, `SUMMARY_LANGUAGE` | No | Auto | Override LLM provider / output language for analysis & AI Agent |
+| `VOYAGE_API_KEY`, `COHERE_API_KEY`, `JINA_API_KEY` | No | — | Optional semantic RAG embedding & reranker provider keys |
+| `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_BASE_URL` | No | Auto | Override embedding provider (`voyage`, `cohere`, `jina`, `openai`, `gemini`, `ollama`, `custom`) |
+| `RERANK_PROVIDER`, `RERANK_MODEL`, `RERANK_BASE_URL` | No | Auto | Override reranker provider (`voyage`, `cohere`, `jina`, `custom`) |
 | `CATBOX_API_KEY` | No | — | Catbox userhash for uploads (files `<= 8 MB` fall back to Discord attachments) |
 | `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | No | — | Credentials for S3-compatible storage (AWS S3, Cloudflare R2, MinIO, Backblaze B2, Spaces) |
 | `S3_ENDPOINT`, `S3_REGION`, `S3_PUBLIC_URL` | No | `auto` | Custom S3 endpoint, region, and optional public CDN URL (defaults to SigV4 presigned URLs) |
-| `STAFF_CATEGORY_ID` | No | — | Category ID hidden from non-admins in `/voice-stats` |
 | `DATABASE_URL` | Yes | — | PostgreSQL connection string (auto-configured when using `docker-compose.yml`) |
 | `BETTER_AUTH_URL` | Yes (Web) | `http://localhost:3000` | Public base URL of the Web Panel (`${BETTER_AUTH_URL}/api/auth/callback/discord` in Discord OAuth2) |
-| `BETTER_AUTH_SECRET` | Yes (Web) | Auto | 32+ char random secret for Better Auth session signing |
+| `BETTER_AUTH_SECRET` | Yes (Web) | Auto | 32+ char random secret for Better Auth session signing & worker bot token encryption |
 | `DISCORD_CLIENT_ID`, `DISCORD_CLIENT_SECRET` | Yes (Web) | — | Discord OAuth2 credentials from Discord Developer Portal |
 | `WEB_PANEL_ADMIN_IDS` | No | — | Optional comma-separated Discord User IDs granted Super Admin access across all servers |
 | `WEB_PANEL_PORT` | No | `3000` | Port for the built-in Web Control Panel |
@@ -203,7 +219,7 @@ See [`.env.example`](./.env.example) for the complete list of provider keys and 
 - **Manage Channels** — create, rename, position, and delete dynamic voice channels
 - **Move Members** — move users into their office and support kick actions
 - **View Channels**, **Connect**, **Speak** — join voice channels for recording
-- **Send Messages**, **Create Public Threads**, **Send Messages in Threads**, **Attach Files**, **Embed Links** — post recordings, `call-report.html`, and `meeting-notes.md`
+- **Send Messages**, **Create Public Threads**, **Send Messages in Threads**, **Attach Files**, **Embed Links** — post recordings, transcripts, `call-report.html`, and `meeting-notes.md`
 
 ---
 
@@ -224,15 +240,18 @@ npm run clear-commands all         # Clear both scopes
 ```text
 discord-calls/
 ├── assets/
-│   └── banner.png                     # README banner
+│   ├── banner.png                     # README banner
+│   └── discord-calls-ascii.gif        # Animated ASCII wave & wordmark loop
 ├── scripts/
-│   ├── check.js                       # Syntax, locale, report, and module test suite
+│   ├── check.js                       # Full syntax, locale, AI/RAG, DB, API & integration test suite
 │   └── clear-commands.js              # Clear global/guild slash commands
 ├── src/
 │   ├── commands/
+│   │   ├── ask.js                     # /ask closed-book AI Agent command
 │   │   ├── contextMarkMessage.js      # Message Context Menu: Mark Timestamp
 │   │   ├── contextMarkUser.js         # User Context Menu: Mark Timestamp
 │   │   ├── contextPauseResume.js      # User Context Menu: Pause / Resume Recording
+│   │   ├── contextTranscribeAudio.js  # Message Context Menu: Transcribe Audio
 │   │   ├── mark.js                    # /mark
 │   │   ├── panel.js                   # /panel interactive voice office UI
 │   │   ├── pause.js                   # /pause (toggles pause/resume)
@@ -243,8 +262,10 @@ discord-calls/
 │   │   └── voicepanel.js              # /voice-office (limit, name, toggle, access, kick, transfer, claim, info)
 │   ├── config/
 │   │   └── bot.js                     # Rate limits, naming defaults, and embed colors
+│   ├── db/
+│   │   └── database.js                # PostgreSQL schema, recordings, bookmarks, embeddings, fleet, keys & logs
 │   ├── events/
-│   │   ├── clientReady.js             # Startup init, orphan recovery, retry restoration
+│   │   ├── clientReady.js             # Startup init, orphan recovery, retry restoration & fleet boot
 │   │   ├── interactionCreate.js       # Slash commands, context menus, modals, panel routing
 │   │   └── voiceStateUpdate.js        # Dynamic channel & auto/on-demand recording hooks
 │   ├── handlers/
@@ -256,14 +277,19 @@ discord-calls/
 │   │   ├── pt.json                    # Portuguese strings
 │   │   └── es.json                    # Spanish strings
 │   ├── managers/
-│   │   ├── ChannelManager.js          # Multi-office & skeleton channel lifecycle
+│   │   ├── ChannelManager.js          # Multi-office & skeleton channel lifecycle with custom numbering
+│   │   ├── MultiBotOrchestrator.js    # Multi-bot worker fleet for simultaneous multi-room recording
 │   │   └── VoiceRecorder.js           # Multi-track recorder, pause/resume, markers, storage & AI pipeline
 │   ├── utils/
-│   │   ├── aiProvider.js              # Provider-agnostic AI config (Groq, OpenAI, Gemini, OpenRouter, Ollama, Custom)
+│   │   ├── aiProvider.js              # Open AI, embedding & reranker provider config
+│   │   ├── callQa.js                  # Closed-book AI Agent (full-context + Hybrid RRF RAG + reranking)
 │   │   ├── catboxUpload.js            # Catbox upload wrapper
-│   │   ├── DataStore.js               # Atomic per-guild JSON persistence & schema migration
+│   │   ├── clipSuggester.js           # AI & smart heuristic highlight clip suggester
+│   │   ├── DataStore.js               # Legacy JSON persistence helper
+│   │   ├── embeddings.js              # Zero-dependency embeddings & rerank client (Voyage, Cohere, Jina, etc.)
 │   │   ├── embeds.js                  # Embed helpers
 │   │   ├── i18n.js                    # Multi-language resolver
+│   │   ├── knowledgeCluster.js        # Lexical + semantic Knowledge Graph topic clustering
 │   │   ├── officeHelpers.js           # Shared office permission & ownership operations
 │   │   ├── RateLimiter.js             # Per-guild rate limiting & temporary blacklist
 │   │   ├── recordingStorage.js        # Configurable recordings path & traversal protection
@@ -271,6 +297,11 @@ discord-calls/
 │   │   ├── s3Upload.js                # Zero-dependency S3/R2/MinIO SigV4 uploader & presigned URLs
 │   │   ├── summarizer.js              # Multi-provider structured call analysis & Markdown formatter
 │   │   └── transcriber.js             # Multi-provider speaker-aware transcription & chunking
+│   ├── web/
+│   │   ├── api.js                     # Control Panel & Developer REST API (/api/*, /api/v1/*, OpenAPI)
+│   │   ├── auth.js                    # Better Auth Discord OAuth2 & per-guild RBAC
+│   │   ├── server.js                  # HTTP server & static asset delivery
+│   │   └── public/                    # Graphite Web Control Panel SPA (HTML, CSS, UI kit, i18n, app)
 │   └── index.js                       # Entry point & graceful shutdown
 ├── .github/workflows/ci.yml           # Automated checks & Docker build verification
 ├── CONTRIBUTING.md
@@ -288,3 +319,9 @@ Contributions are welcome! See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for guidel
 ## License
 
 Distributed under the **MIT License**. See [`LICENSE`](./LICENSE) for details.
+
+<div align="center">
+
+![Discord Calls ASCII Animation](./assets/discord-calls-ascii.gif)
+
+</div>
