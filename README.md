@@ -322,6 +322,6 @@ Distributed under the **MIT License**. See [`LICENSE`](./LICENSE) for details.
 
 <div align="center">
 
-![Discord Calls ASCII Animation](./assets/discord-calls-ascii.gif)
+<img src="./assets/discord-calls-ascii.gif" alt="Discord Calls ASCII Animation" width="100%" />
 
 </div>
