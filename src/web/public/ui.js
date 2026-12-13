@@ -1253,8 +1253,13 @@
   };
 
   const PT_PHRASES = {
-    // Sidebar & Shell
+    // Sidebar & Shell & Auth
     'Control Panel': 'Painel de controlo',
+    'Voice & Call Intelligence': 'Inteligência de Voz e Chamadas',
+    'Sign in with Discord to view recordings, explore knowledge graphs, and manage servers you administer.': 'Inicia sessão com o Discord para ver gravações, explorar grafos de conhecimento e gerir os servidores que administras.',
+    'Continue with Discord': 'Continuar com Discord',
+    'Secured with Better Auth · Requires Administrator or Manage Server permission': 'Protegido com Better Auth · Requer permissão de Administrador ou Gerir Servidor',
+    'Back to local preview': 'Voltar à pré-visualização local',
     'Workspace': 'Servidor',
     'Intelligence': 'Inteligência',
     'Operations': 'Operações',
@@ -1277,20 +1282,30 @@
     'Navigate': 'Navegar',
     'Open': 'Abrir',
     'Close': 'Fechar',
+    'Refresh': 'Atualizar',
+    'Clear': 'Limpar',
     'Type a command, search recordings, or ask AI Agent…': 'Escreve um comando, pesquisa gravações ou pergunta ao AI Agent…',
 
     // Overview
+    'Voice activity, call intelligence, saved bookmarks, and system health': 'Atividade de voz, inteligência de chamadas, marcadores guardados e estado do sistema',
     'Voice analytics, recordings & call intelligence': 'Analítica de voz, gravações e inteligência de chamadas',
     'Knowledge graph': 'Conhecimento',
     'Recent recordings': 'Gravações recentes',
     'Top speakers': 'Principais speakers',
+    'Activity over time': 'Atividade ao longo do tempo',
     'Activity trend': 'Tendência de atividade',
+    'Saved bookmarks': 'Marcadores guardados',
     'Sentiment trend': 'Tendência de sentimento',
+    'System health': 'Estado do sistema',
     'Total recordings': 'Total de gravações',
+    'Words transcribed': 'Palavras transcritas',
+    'Live now': 'Ao vivo agora',
     'Recorded hours': 'Horas gravadas',
     'Avg sentiment': 'Sentimento médio',
     'Active channels': 'Canais ativos',
     'View all': 'Ver tudo',
+    'Manage all': 'Gerir tudo',
+    'No recordings stored yet': 'Ainda sem gravações guardadas',
     'Calls': 'Chamadas',
     'Minutes': 'Minutos',
     'Offices': 'Salas',
@@ -1300,13 +1315,16 @@
     'Searchable archive of recorded calls, transcripts, bookmarks, and clip exports': 'Arquivo pesquisável de chamadas gravadas, transcrições, marcadores e exportação de clips',
     'Search recordings or transcript keywords…': 'Pesquisar gravações ou palavras na transcrição…',
     'Speakers': 'Participantes',
+    'Modes': 'Modos',
     'Mode': 'Modo',
+    'Tones': 'Tons',
     'Tone': 'Tom',
     'All dates': 'Todas as datas',
     'Last 24 hours': 'Últimas 24 horas',
     'Last 7 days': 'Últimos 7 dias',
     'Last 30 days': 'Últimos 30 dias',
     'Clear filters': 'Limpar filtros',
+    'Reset filters': 'Repor filtros',
     'Back to recordings': 'Voltar às gravações',
     'Export HTML': 'Exportar HTML',
     'Export Markdown': 'Exportar Markdown',
@@ -1323,6 +1341,8 @@
     'Play': 'Reproduzir',
     'Pause': 'Pausar',
     'Load MP3': 'Carregar MP3',
+    'Follow: On': 'Seguir: Ligado',
+    'Follow: Off': 'Seguir: Desligado',
     'Speaker insights': 'Insights por speaker',
     'Topics': 'Tópicos',
     'Decisions': 'Decisões',
@@ -1331,6 +1351,10 @@
     'Emotions & tone': 'Emoções e tom',
     'Transcript': 'Transcrição',
     'Recording editor — export excerpts': 'Editor de gravação — exportar excertos',
+    'Drag handles to trim edges, or drag the highlighted region to slide the clip': 'Arrasta as pegas para ajustar os limites ou arrasta a seleção para mover o clip',
+    'Play selection': 'Reproduzir seleção',
+    'Full call': 'Call inteira',
+    'Audio waveform': 'Forma de onda de áudio',
     'Add range': 'Adicionar intervalo',
     'Suggest clips': 'Sugerir clips',
     'Export title': 'Título da exportação',
@@ -1356,6 +1380,7 @@
     'Ask a question to start one.': 'Faz uma pergunta para começar.',
 
     // Knowledge Graph
+    'Explore relationships between calls, speakers, recurring topics, decisions, and bookmarks': 'Explora relações entre chamadas, participantes, tópicos recorrentes, decisões e marcadores',
     'Cross-call knowledge': 'Conhecimento entre chamadas',
     'Interactive map of calls, speakers, topics, decisions, and bookmarks': 'Mapa interativo de chamadas, participantes, tópicos, decisões e marcadores',
     'Center': 'Centrar',
@@ -1372,10 +1397,14 @@
     'All calls': 'Todas as calls',
     'Search bookmarks or notes…': 'Pesquisar marcadores ou notas…',
     'Add bookmark': 'Adicionar marcador',
+    'Edit note': 'Editar nota',
 
-    // Live Voice
+    // Live Voice & Multi-Bot Fleet
     'Live voice & fleet orchestration': 'Voz ao vivo e orquestração de frota',
     'Live voice & multi-bot fleet': 'Voz ao vivo e frota multi-bot',
+    'Record multiple voice channels simultaneously in the same server by orchestrating worker bots alongside the primary bot': 'Grava múltiplos canais de voz em simultâneo no mesmo servidor orquestrando worker bots em paralelo com o bot principal',
+    'Fleet bots': 'Bots na frota',
+    'Simultaneous calls': 'Calls simultâneas',
     'Live recording & fleet': 'Gravação ao vivo e frota',
     'Recordings & Fleet': 'Gravações e frota',
     'Personal Offices': 'Salas pessoais',
@@ -1385,6 +1414,16 @@
     'Skeleton channels': 'Canais Skeleton',
     'Active skeleton rooms': 'Canais Skeleton ativos',
     'Live multi-bot recordings': 'Gravações multi-bot ao vivo',
+    'Dispatch recording to any voice channel': 'Iniciar gravação em qualquer canal de voz',
+    'Voice channel': 'Canal de voz',
+    'Assigned bot': 'Bot atribuído',
+    'Archive channel (optional)': 'Canal de arquivo (opcional)',
+    'Multi-bot orchestration fleet': 'Frota de orquestração multi-bot',
+    'Worker bot label': 'Nome do worker bot',
+    'Add worker bot': 'Adicionar worker bot',
+    'Start live recording': 'Iniciar gravação ao vivo',
+    'Live bookmarks': 'Marcadores ao vivo',
+    'Mark now': 'Marcar agora',
     'Lock': 'Bloquear',
     'Unlock': 'Desbloquear',
     'Hide': 'Ocultar',
@@ -1396,12 +1435,21 @@
     'Resume': 'Retomar',
     'Stop': 'Parar',
     'Mark': 'Marcar',
+    'Start': 'Iniciar',
+    'Remove': 'Remover',
     'Start recording': 'Iniciar gravação',
     'No active personal offices right now': 'Sem salas pessoais ativas neste momento',
+    'No servers connected': 'Sem servidores ligados',
 
     // Audit logs
     'Audit logs & rate limits': 'Registos de auditoria e limites',
+    'Real-time anti-abuse monitor, temporary blacklist, and full server audit trail': 'Monitor anti-abuso em tempo real, lista negra temporária e histórico completo de auditoria',
     'Real-time voice audit trail, rate-limit pressure, and temporary blacklists': 'Histórico de auditoria em tempo real, pressão de limites e listas negras temporárias',
+    'Events logged': 'Eventos registados',
+    'Rate limits (24h)': 'Limites de taxa (24h)',
+    'Config changes (24h)': 'Alterações de config (24h)',
+    'Live rate-limit pressure': 'Pressão de limites em tempo real',
+    'Audit trail': 'Histórico de auditoria',
     'Rate limits': 'Limites de taxa',
     'Active blacklist': 'Lista negra ativa',
     'No users currently blacklisted': 'Nenhum utilizador na lista negra',
@@ -1410,6 +1458,30 @@
     'All categories': 'Todas as categorias',
 
     // Settings
+    'All changes persist in PostgreSQL and apply live without restarting the bot': 'Todas as alterações ficam guardadas em PostgreSQL e aplicam-se ao vivo sem reiniciar o bot',
+    'General & recording storage': 'Geral e armazenamento de gravações',
+    'Auto-record voice channel': 'Canal de voz com gravação automática',
+    'Recording archive channel': 'Canal de arquivo de gravações',
+    'Storage mode': 'Modo de armazenamento',
+    'Storage folder / S3 prefix': 'Pasta de armazenamento / prefixo S3',
+    'Dynamic channels & rate limits': 'Canais dinâmicos e limites de taxa',
+    'Default office name format': 'Formato padrão do nome da sala',
+    'Default office user limit (0 = unlimited)': 'Limite de utilizadores da sala (0 = ilimitado)',
+    'Office empty delete delay (ms)': 'Atraso para apagar sala vazia (ms)',
+    'Skeleton numbering format': 'Formato de numeração Skeleton',
+    'Skeleton min empty channels': 'Mínimo de canais vazios Skeleton',
+    'Skeleton max per template': 'Máximo de canais por template Skeleton',
+    'Max channel creations / min': 'Máx. criações de canal / min',
+    'Per-user cooldown (ms)': 'Cooldown por utilizador (ms)',
+    'Blacklist duration (ms)': 'Duração da lista negra (ms)',
+    'Office triggers': 'Gatilhos de salas',
+    'Skeleton templates': 'Templates Skeleton',
+    'Temporary blacklist': 'Lista negra temporária',
+    'Developer REST API & keys': 'API REST de programador e chaves',
+    'Key name': 'Nome da chave',
+    'Server scope': 'Âmbito do servidor',
+    'Generate key': 'Gerar chave',
+    'Revoke': 'Revogar',
     'Server settings': 'Definições do servidor',
     'Save settings': 'Guardar definições',
     'General': 'Geral',
@@ -1436,16 +1508,39 @@
   function t(key, fallback = '') {
     if (getLang() === 'pt') {
       if (PT_KEYS[key]) return PT_KEYS[key];
-      if (fallback && PT_PHRASES[fallback]) return PT_PHRASES[fallback];
+      if (fallback) {
+        const hit = lookupPtPhrase(fallback);
+        if (hit) return hit;
+      }
     }
     return fallback || key;
   }
 
   function lookupPtPhrase(trimmed) {
     if (PT_PHRASES[trimmed]) return PT_PHRASES[trimmed];
-    // Handle dynamic counters like "Personal Offices (1)" or "All (17)"
-    const m = trimmed.match(/^(.+?)\s*(\(\d+\))$/);
-    if (m && PT_PHRASES[m[1]]) return `${PT_PHRASES[m[1]]} ${m[2]}`;
+    // Dynamic counters like "Personal Offices (1)", "All (17)", "Audit trail (12)"
+    const mCount = trimmed.match(/^(.+?)\s*(\(\d+\))$/);
+    if (mCount && PT_PHRASES[mCount[1]]) return `${PT_PHRASES[mCount[1]]} ${mCount[2]}`;
+    // Common parameterized phrases
+    let m;
+    if ((m = trimmed.match(/^All servers \((\d+)\)$/))) return `Todos os servidores (${m[1]})`;
+    if ((m = trimmed.match(/^All recorded calls \((\d+)\)$/))) return `Todas as calls gravadas (${m[1]})`;
+    if ((m = trimmed.match(/^Dynamic channels \((\d+d)\)$/))) return `Canais dinâmicos (${m[1]})`;
+    if ((m = trimmed.match(/^(\d+) link\(s\)$/))) return `${m[1]} ligação(ões)`;
+    if ((m = trimmed.match(/^(\d+) pause\(s\)$/))) return `${m[1]} pausa(s)`;
+    if ((m = trimmed.match(/^(\d+) turns$/))) return `${m[1]} turnos`;
+    if ((m = trimmed.match(/^(\d+) bookmarks$/))) return `${m[1]} marcadores`;
+    if ((m = trimmed.match(/^Clip (\d+) start \(MM:SS\)$/))) return `Início do Clip ${m[1]} (MM:SS)`;
+    if ((m = trimmed.match(/^Clip (\d+) end \(MM:SS\)$/))) return `Fim do Clip ${m[1]} (MM:SS)`;
+    if ((m = trimmed.match(/^(\d+) call\(s\) matched · Multi-select filters by speaker, mode, tone & date$/))) {
+      return `${m[1]} call(s) encontradas · Filtros multi-seleção por speaker, modo, tom e data`;
+    }
+    if ((m = trimmed.match(/^Owner: (.+?) · (\d+(?:\/\d+)?) members$/))) {
+      return `Dono: ${m[1]} · ${m[2]} membros`;
+    }
+    if (trimmed.startsWith('Discord bot token ')) {
+      return trimmed.replace('Discord bot token', 'Token do bot Discord').replace('optional in local preview', 'opcional na pré-visualização local');
+    }
     return null;
   }
 

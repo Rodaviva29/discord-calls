@@ -113,14 +113,26 @@
     return data;
   }
 
-  function showAuth(message = '') {
+  function showAuth(message = '', { previewMode = false } = {}) {
     stopLivePolling();
     $('appShell').classList.add('hidden');
     $('authScreen').classList.remove('hidden');
+    const backBtn = $('backToPreviewBtn');
+    if (backBtn) {
+      backBtn.classList.toggle('hidden', !previewMode);
+      backBtn.onclick = () => {
+        $('authScreen').classList.add('hidden');
+        $('appShell').classList.remove('hidden');
+        location.hash = '#/overview';
+      };
+    }
     if (message) {
       $('loginError').textContent = message;
       $('loginError').classList.remove('hidden');
+    } else {
+      $('loginError').classList.add('hidden');
     }
+    UI.translateTree($('authScreen'));
   }
 
   function syncProfileGuildLabel() {
@@ -939,12 +951,6 @@
     const validIds = new Set(allRecs.map(r => r.id));
     state.kgSelectedRecordingIds = state.kgSelectedRecordingIds.filter(id => validIds.has(id));
 
-    const qs = new URLSearchParams();
-    if (gid) qs.set('guildId', gid);
-    if (state.kgSelectedRecordingIds.length > 0) qs.set('recordingIds', state.kgSelectedRecordingIds.join(','));
-    const graph = await api(`/api/knowledge-graph${qs.toString() ? `?${qs.toString()}` : ''}`);
-    const st = graph.stats || { calls: 0, speakers: 0, topics: 0, decisions: 0, bookmarks: 0 };
-
     $('viewRoot').innerHTML = `
       <div class="page-head">
         <div>
@@ -953,17 +959,17 @@
         </div>
         <div class="page-head-actions">
           <div id="kgCallsFilter" style="min-width:210px"></div>
-          ${state.kgSelectedRecordingIds.length > 0 ? `<button type="button" class="btn btn-secondary btn-sm" id="clearKgCallsBtn">${UI.icon('x', { size: 14 })}<span>Clear</span></button>` : ''}
+          <button type="button" class="btn btn-secondary btn-sm ${state.kgSelectedRecordingIds.length > 0 ? '' : 'hidden'}" id="clearKgCallsBtn">${UI.icon('x', { size: 14 })}<span>Clear</span></button>
           <button class="btn btn-secondary btn-sm" id="refreshKgBtn">${UI.icon('reset', { size: 16 })}<span>Refresh</span></button>
         </div>
       </div>
 
       <section class="kpi-row kpi-row-5">
-        <div class="kpi"><span class="kpi-label head-with-icon"><span style="color:var(--node-call);display:inline-flex">${UI.icon('headphones', { size: 20 })}</span><span>Calls</span></span><span class="kpi-value mono">${st.calls}</span></div>
-        <div class="kpi"><span class="kpi-label head-with-icon"><span style="color:var(--node-speaker);display:inline-flex">${UI.icon('users', { size: 20 })}</span><span>Speakers</span></span><span class="kpi-value mono">${st.speakers}</span></div>
-        <div class="kpi"><span class="kpi-label head-with-icon"><span style="color:var(--node-topic);display:inline-flex">${UI.icon('folder', { size: 20 })}</span><span>Topics</span></span><span class="kpi-value mono">${st.topics}</span></div>
-        <div class="kpi"><span class="kpi-label head-with-icon"><span style="color:var(--node-decision);display:inline-flex">${UI.icon('handshake', { size: 20 })}</span><span>Decisions</span></span><span class="kpi-value mono">${st.decisions}</span></div>
-        <div class="kpi"><span class="kpi-label head-with-icon"><span style="color:var(--node-bookmark);display:inline-flex">${UI.icon('bookmark', { size: 20 })}</span><span>Bookmarks</span></span><span class="kpi-value mono">${st.bookmarks}</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon"><span style="color:var(--node-call);display:inline-flex">${UI.icon('headphones', { size: 20 })}</span><span>Calls</span></span><span class="kpi-value mono" id="kgKpiCalls">—</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon"><span style="color:var(--node-speaker);display:inline-flex">${UI.icon('users', { size: 20 })}</span><span>Speakers</span></span><span class="kpi-value mono" id="kgKpiSpeakers">—</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon"><span style="color:var(--node-topic);display:inline-flex">${UI.icon('folder', { size: 20 })}</span><span>Topics</span></span><span class="kpi-value mono" id="kgKpiTopics">—</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon"><span style="color:var(--node-decision);display:inline-flex">${UI.icon('handshake', { size: 20 })}</span><span>Decisions</span></span><span class="kpi-value mono" id="kgKpiDecisions">—</span></div>
+        <div class="kpi"><span class="kpi-label head-with-icon"><span style="color:var(--node-bookmark);display:inline-flex">${UI.icon('bookmark', { size: 20 })}</span><span>Bookmarks</span></span><span class="kpi-value mono" id="kgKpiBookmarks">—</span></div>
       </section>
 
       <section class="section section-graph">
@@ -971,28 +977,50 @@
       </section>
     `;
 
-    UI.mountMultiSelect($('kgCallsFilter'), {
-      label: UI.getLang() === 'pt' ? 'Calls' : 'Calls',
+    let kgReqToken = 0;
+    async function refreshKnowledgeOnly() {
+      const tok = ++kgReqToken;
+      const qs = new URLSearchParams();
+      if (gid) qs.set('guildId', gid);
+      if (state.kgSelectedRecordingIds.length > 0) qs.set('recordingIds', state.kgSelectedRecordingIds.join(','));
+      const graph = await api(`/api/knowledge-graph${qs.toString() ? `?${qs.toString()}` : ''}`);
+      if (tok !== kgReqToken) return;
+      const st = graph.stats || { calls: 0, speakers: 0, topics: 0, decisions: 0, bookmarks: 0 };
+      if ($('kgKpiCalls')) $('kgKpiCalls').textContent = st.calls;
+      if ($('kgKpiSpeakers')) $('kgKpiSpeakers').textContent = st.speakers;
+      if ($('kgKpiTopics')) $('kgKpiTopics').textContent = st.topics;
+      if ($('kgKpiDecisions')) $('kgKpiDecisions').textContent = st.decisions;
+      if ($('kgKpiBookmarks')) $('kgKpiBookmarks').textContent = st.bookmarks;
+      $('clearKgCallsBtn')?.classList.toggle('hidden', state.kgSelectedRecordingIds.length === 0);
+
+      const host = $('globalKgHost');
+      if (host) {
+        UI.mountKnowledgeGraph(host, graph, {
+          onOpenRecording: (recId, seekSec) => navigate('recording-detail', recId, seekSec ? { t: seekSec } : null)
+        });
+        UI.translateTree(host);
+      }
+    }
+
+    const kgMulti = UI.mountMultiSelect($('kgCallsFilter'), {
+      label: 'Calls',
       placeholder: UI.getLang() === 'pt' ? `Todas as calls (${allRecs.length})` : `All calls (${allRecs.length})`,
       options: allRecs.map(r => ({ value: r.id, label: `${r.title} (${r.duration_str})` })),
       selected: state.kgSelectedRecordingIds,
       onChange: (next) => {
         state.kgSelectedRecordingIds = next;
-        renderKnowledge();
+        refreshKnowledgeOnly();
       }
     });
 
-    if ($('clearKgCallsBtn')) {
-      $('clearKgCallsBtn').onclick = () => {
-        state.kgSelectedRecordingIds = [];
-        renderKnowledge();
-      };
-    }
-    $('refreshKgBtn').onclick = () => renderKnowledge();
-    UI.mountKnowledgeGraph($('globalKgHost'), graph, {
-      onOpenRecording: (recId, seekSec) => navigate('recording-detail', recId, seekSec ? { t: seekSec } : null)
-    });
+    $('clearKgCallsBtn').onclick = () => {
+      state.kgSelectedRecordingIds = [];
+      kgMulti?.setSelected?.([]);
+      refreshKnowledgeOnly();
+    };
+    $('refreshKgBtn').onclick = () => refreshKnowledgeOnly();
     UI.translateTree($('viewRoot'));
+    await refreshKnowledgeOnly();
   }
 
   // ---- View: Bookmarks & Notes Hub ----
@@ -4145,6 +4173,14 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
 
   let routeRenderToken = 0;
   async function renderCurrentRoute() {
+    if (location.hash === '#/login' && !state.authMeta?.authRequired) {
+      showAuth('', { previewMode: true });
+      return;
+    }
+    if ($('authScreen') && !$('authScreen').classList.contains('hidden') && state.authMeta?.authenticated) {
+      $('authScreen').classList.add('hidden');
+      $('appShell').classList.remove('hidden');
+    }
     const token = ++routeRenderToken;
     stopLivePolling();
     const prevRoute = state.route;
@@ -4315,7 +4351,7 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
     $('logoutBtn').onclick = async () => {
       closeProfilePopover();
       if (!state.authMeta?.authRequired) {
-        showToast('Running in local preview without authentication', { type: 'info' });
+        location.hash = '#/login';
         return;
       }
       await fetch('/api/auth/sign-out', {
