@@ -241,7 +241,7 @@ npm run clear-commands all         # Clear both scopes
 discord-calls/
 ├── assets/
 │   ├── banner.png                     # README banner
-│   └── discord-calls-ascii.gif        # Animated ASCII wave & wordmark loop
+│   └── discord-calls-ascii-transparent.gif # Transparent animated ASCII wave & wordmark loop
 ├── scripts/
 │   ├── check.js                       # Full syntax, locale, AI/RAG, DB, API & integration test suite
 │   └── clear-commands.js              # Clear global/guild slash commands
@@ -322,6 +322,6 @@ Distributed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**. Any
 
 <div align="center">
 
-<img src="./assets/discord-calls-ascii.gif" alt="Discord Calls ASCII Animation" width="100%" />
+<img src="./assets/discord-calls-ascii-transparent.gif" alt="Discord Calls ASCII Animation" width="100%" />
 
 </div>
