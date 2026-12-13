@@ -168,6 +168,131 @@ function getSummaryConfig() {
     };
 }
 
+const EMBEDDING_PRESETS = {
+    voyage: {
+        name: 'Voyage AI',
+        baseUrl: 'https://api.voyageai.com/v1',
+        apiKeyEnv: 'VOYAGE_API_KEY',
+        defaultEmbeddingModel: 'voyage-3.5-lite',
+        defaultRerankModel: 'rerank-2-lite',
+        supportsInputType: true,
+        supportsRerank: true
+    },
+    openai: {
+        name: 'OpenAI',
+        baseUrl: 'https://api.openai.com/v1',
+        apiKeyEnv: 'OPENAI_API_KEY',
+        defaultEmbeddingModel: 'text-embedding-3-small',
+        supportsInputType: false,
+        supportsRerank: false
+    },
+    gemini: {
+        name: 'Google Gemini',
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        apiKeyEnv: 'GEMINI_API_KEY',
+        defaultEmbeddingModel: 'gemini-embedding-001',
+        supportsInputType: false,
+        supportsRerank: false
+    },
+    ollama: {
+        name: 'Ollama',
+        baseUrl: 'http://localhost:11434/v1',
+        apiKeyEnv: null,
+        defaultEmbeddingModel: 'nomic-embed-text',
+        supportsInputType: false,
+        supportsRerank: false
+    },
+    custom: {
+        name: 'Custom Embeddings',
+        baseUrl: '',
+        apiKeyEnv: 'EMBEDDING_API_KEY',
+        defaultEmbeddingModel: 'text-embedding-3-small',
+        supportsInputType: false,
+        supportsRerank: false
+    }
+};
+
+function detectDefaultEmbeddingProvider() {
+    if (process.env.VOYAGE_API_KEY) return 'voyage';
+    if (process.env.OPENAI_API_KEY) return 'openai';
+    if (process.env.GEMINI_API_KEY) return 'gemini';
+    if (process.env.OLLAMA_EMBEDDING_MODEL && process.env.OLLAMA_BASE_URL) return 'ollama';
+    if (process.env.EMBEDDING_BASE_URL) return 'custom';
+    return null;
+}
+
+/**
+ * Resolve configuration for semantic vector embeddings (used by Ask calls RAG).
+ * Priority: EMBEDDING_PROVIDER > auto-detected (Voyage AI > OpenAI > Gemini > Ollama > Custom).
+ */
+function getEmbeddingConfig() {
+    if (String(process.env.EMBEDDINGS_ENABLED || '').toLowerCase() === 'false') return null;
+
+    const rawProvider = (
+        process.env.EMBEDDING_PROVIDER ||
+        detectDefaultEmbeddingProvider() ||
+        ''
+    ).toLowerCase().trim();
+
+    if (!rawProvider) return null;
+
+    const preset = EMBEDDING_PRESETS[rawProvider] || EMBEDDING_PRESETS.custom;
+    const apiKey = (
+        process.env.EMBEDDING_API_KEY ||
+        (preset.apiKeyEnv ? process.env[preset.apiKeyEnv] : null) ||
+        (rawProvider === 'custom' ? process.env.AI_API_KEY : null) ||
+        (rawProvider === 'ollama' ? 'ollama' : '')
+    ).trim();
+
+    if (!apiKey && rawProvider !== 'ollama' && rawProvider !== 'custom') return null;
+
+    const baseUrl = (
+        process.env.EMBEDDING_BASE_URL ||
+        (rawProvider === 'ollama' && process.env.OLLAMA_BASE_URL
+            ? `${process.env.OLLAMA_BASE_URL.replace(/\/+$/, '')}/v1`
+            : preset.baseUrl)
+    ).replace(/\/+$/, '');
+
+    if (!baseUrl) return null;
+
+    const model = (
+        process.env.EMBEDDING_MODEL ||
+        (rawProvider === 'ollama' && process.env.OLLAMA_EMBEDDING_MODEL) ||
+        preset.defaultEmbeddingModel
+    ).trim();
+
+    return {
+        provider: rawProvider,
+        displayName: preset.name,
+        baseUrl,
+        apiKey,
+        model,
+        supportsInputType: Boolean(preset.supportsInputType)
+    };
+}
+
+/**
+ * Resolve configuration for semantic reranking (Voyage AI /v1/rerank).
+ * Automatically enabled whenever VOYAGE_API_KEY is set unless VOYAGE_RERANK_ENABLED=false.
+ */
+function getRerankConfig() {
+    if (String(process.env.VOYAGE_RERANK_ENABLED || '').toLowerCase() === 'false') return null;
+    const apiKey = (process.env.VOYAGE_API_KEY || '').trim();
+    if (!apiKey) return null;
+
+    const preset = EMBEDDING_PRESETS.voyage;
+    const baseUrl = (process.env.VOYAGE_BASE_URL || preset.baseUrl).replace(/\/+$/, '');
+    const model = (process.env.VOYAGE_RERANK_MODEL || preset.defaultRerankModel).trim();
+
+    return {
+        provider: 'voyage',
+        displayName: preset.name,
+        baseUrl,
+        apiKey,
+        model
+    };
+}
+
 function isTranscriptionEnabled() {
     return getTranscriptionConfig() !== null;
 }
@@ -176,10 +301,18 @@ function isSummaryEnabled() {
     return getSummaryConfig() !== null;
 }
 
+function isEmbeddingEnabled() {
+    return getEmbeddingConfig() !== null;
+}
+
 module.exports = {
     PROVIDER_PRESETS,
+    EMBEDDING_PRESETS,
     getTranscriptionConfig,
     getSummaryConfig,
+    getEmbeddingConfig,
+    getRerankConfig,
     isTranscriptionEnabled,
-    isSummaryEnabled
+    isSummaryEnabled,
+    isEmbeddingEnabled
 };

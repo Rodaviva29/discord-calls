@@ -155,6 +155,16 @@ module.exports = {
 
             return interaction.editReply({ embeds: [embed], files });
         } catch (err) {
+            if (guildId) {
+                await Promise.resolve(db.logVoiceEvent(guildId, 'audio_transcribe_failed', {
+                    userId: interaction.user.id,
+                    channelId: interaction.channelId,
+                    meta: {
+                        fileName: attachment.name || 'voice-message',
+                        error: String(err.message || 'Unknown error').slice(0, 160)
+                    }
+                })).catch(() => {});
+            }
             return interaction.editReply({
                 embeds: [errorEmbed(
                     tg(client, guildId, 'common.error'),

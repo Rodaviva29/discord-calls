@@ -1,5 +1,6 @@
 const db = require('../db/database');
-const { getSummaryConfig } = require('./aiProvider');
+const { getSummaryConfig, getEmbeddingConfig, getRerankConfig } = require('./aiProvider');
+const { cosineSimilarity, embedTexts, rerankDocuments, getOrCreateChunkVectors, hashText } = require('./embeddings');
 
 const STOPWORDS = new Set([
     // English
@@ -25,6 +26,9 @@ const STOPWORDS = new Set([
 ]);
 
 const REFUSAL_SENTINEL = '[[NO_GROUNDED_ANSWER]]';
+const MAX_CONTEXT_CHARS = 38000;
+const MAX_FULL_CONTEXT_CHUNKS = 260;
+const LLM_TIMEOUT_MS = 25000;
 
 function normalizeText(str) {
     return String(str || '')
@@ -59,10 +63,10 @@ function parseTimestampStr(str) {
 
 function detectLanguage(question, fallback = 'en') {
     const q = normalizeText(question);
-    if (/\b(quais|qual|decisoes|gravac|gravado|chamada|resumo|falaram|disse|topicos|marcadores|sobre o que|quem falou|na call)\b/.test(q)) {
+    if (/\b(quais|qual|decisoes|gravac|gravado|chamada|resumo|falaram|disse|topicos|marcadores|sobre o que|quem falou|na call|combinaram|respondeu)\b/.test(q)) {
         return 'pt';
     }
-    if (/\b(cuales|grabacion|llamada|resumen|hablaron|dijo|temas|decisiones|marcadores|quien hablo)\b/.test(q)) {
+    if (/\b(cuales|grabacion|llamada|resumen|hablaron|dijo|temas|decisiones|marcadores|quien hablo|acordaron)\b/.test(q)) {
         return 'es';
     }
     return fallback || 'en';
@@ -121,6 +125,34 @@ function looksLikeOffTopicPrompt(question) {
     return /\b(write code|python script|javascript function|html page|weather in|capital of|capital de|capital da|tell me a joke|conta uma piada|recipe for|receita de|translate to|traduz|solve \d|calculate|quanto e \d|who won the world cup|president of|presidente d[oae]|bitcoin price|stock price)\b/.test(q);
 }
 
+/**
+ * Combine recent user turns from conversation history into the retrieval query
+ * when the current turn looks like a conversational follow-up ("and what did she say about it?").
+ */
+function buildRetrievalQuery(question, history = []) {
+    const clean = String(question || '').trim();
+    if (!Array.isArray(history) || history.length === 0) return clean;
+    if (looksLikeOffTopicPrompt(clean)) return clean;
+
+    const qNorm = normalizeText(clean);
+    const qTokens = tokenize(clean);
+    const hasFollowUpCue = /\b(it|that|this|they|them|he|she|more|details?|elaborate|why|when|isso|disso|nisso|ele|ela|eles|elas|sobre isso|mais detalhes|como assim|por que|porque|quando|eso|esto|ellos|ellas)\b/.test(qNorm);
+
+    if (!hasFollowUpCue && qTokens.length >= 5) return clean;
+
+    const recentUserTurns = history
+        .filter(h => h?.role === 'user' && typeof h.content === 'string' && h.content.trim())
+        .slice(-2)
+        .map(h => h.content.trim().slice(0, 220));
+
+    if (recentUserTurns.length === 0) return clean;
+    return `${recentUserTurns.join(' | ')} | ${clean}`;
+}
+
+function formatChunkLine(c, idx) {
+    return `[${idx + 1}] Call: "${c.recordingTitle}" (#${c.channelName}) | Type: ${c.kind} | Time: ${c.timestampStr} | Speaker: ${c.speaker}\n${c.text}`;
+}
+
 function buildEvidenceChunks(recordings) {
     const chunks = [];
 
@@ -132,6 +164,11 @@ function buildEvidenceChunks(recordings) {
             recordedAt: Number(rec.recorded_at) || 0
         };
 
+        const pushItem = (item) => {
+            item.chunkKey = `${item.recordingId}:${item.kind}:${item.timestampSec}:${hashText(item.text)}`;
+            chunks.push(item);
+        };
+
         // 1. Transcript segments (highest fidelity to recorded audio)
         const segments = Array.isArray(rec.segments) ? rec.segments : [];
         for (const seg of segments) {
@@ -139,7 +176,7 @@ function buildEvidenceChunks(recordings) {
             if (!text) continue;
             const start = Math.max(0, Number(seg.start) || 0);
             const speaker = String(seg.speaker || 'Speaker').trim();
-            chunks.push({
+            pushItem({
                 ...base,
                 kind: 'transcript',
                 speaker,
@@ -159,7 +196,7 @@ function buildEvidenceChunks(recordings) {
             const combined = note ? `${label} — ${note}` : label;
             if (!combined) continue;
             const sec = Math.max(0, Number(m.timestamp_sec) || 0);
-            chunks.push({
+            pushItem({
                 ...base,
                 kind: 'bookmark',
                 speaker: m.marked_by || 'Bookmark',
@@ -177,7 +214,7 @@ function buildEvidenceChunks(recordings) {
             if (!d?.decision) continue;
             const text = `${d.decision}${d.context ? ` (${d.context})` : ''}${d.owner ? ` [Owner: ${d.owner}]` : ''}`;
             const sec = parseTimestampStr(d.timestamp);
-            chunks.push({
+            pushItem({
                 ...base,
                 kind: 'decision',
                 speaker: d.owner || 'Team',
@@ -194,7 +231,7 @@ function buildEvidenceChunks(recordings) {
             if (!tp?.name) continue;
             const text = `${tp.name}${tp.summary ? `: ${tp.summary}` : ''}`;
             const sec = parseTimestampStr((tp.timeRange || '').split('-')[0]);
-            chunks.push({
+            pushItem({
                 ...base,
                 kind: 'topic',
                 speaker: tp.tag || 'Topic',
@@ -208,7 +245,7 @@ function buildEvidenceChunks(recordings) {
 
         // 5. Recording overview
         if (rec.overview) {
-            chunks.push({
+            pushItem({
                 ...base,
                 kind: 'overview',
                 speaker: 'Summary',
@@ -223,7 +260,7 @@ function buildEvidenceChunks(recordings) {
         // 6. Speaker insights
         for (const p of rec.participants || []) {
             const summaryText = `${p.display_name} spoke for ${formatTs(p.talk_sec)} (${p.share_pct}% share${p.role ? `, ${p.role}` : ''})${p.summary ? `: ${p.summary}` : ''}`;
-            chunks.push({
+            pushItem({
                 ...base,
                 kind: 'speaker',
                 speaker: p.display_name,
@@ -309,6 +346,134 @@ function scoreChunks(chunks, question, metaIntent) {
     return { scored, qTokens };
 }
 
+/**
+ * Select the optimal set of evidence chunks for LLM synthesis within MAX_CONTEXT_CHARS:
+ * - Full-context mode when scoped to a single call or corpus fits cleanly in budget.
+ * - Hybrid Semantic (Voyage AI / OpenAI / Gemini / Ollama embeddings) + Lexical RRF
+ *   + optional Voyage AI Rerank when searching across many long calls.
+ */
+async function selectLlmContext({ chunks, lexicalScored, retrievalQuery, recordingId }) {
+    const estimatedTotalChars = chunks.reduce((acc, c) => acc + c.text.length + 95, 0);
+
+    // 1. Full-context path: send the full call(s) when within budget (zero missed details!)
+    if (chunks.length <= MAX_FULL_CONTEXT_CHUNKS && estimatedTotalChars <= MAX_CONTEXT_CHARS) {
+        const ordered = [...chunks].sort((a, b) =>
+            (b.recordedAt - a.recordedAt) || (a.timestampSec - b.timestampSec)
+        );
+        return {
+            selected: ordered,
+            retrievalLabel: recordingId ? 'full-call context' : 'full-context'
+        };
+    }
+
+    // 2. Large corpus path: Hybrid Semantic + Lexical RRF + optional Voyage AI Rerank
+    let candidates = lexicalScored.map(e => e.chunk);
+    const usedModes = [];
+    const embCfg = getEmbeddingConfig();
+    const rerankCfg = getRerankConfig();
+
+    if (embCfg) {
+        try {
+            const [chunkVecs, queryVecs] = await Promise.all([
+                getOrCreateChunkVectors(chunks, db, { config: embCfg }),
+                embedTexts([retrievalQuery], { inputType: 'query', config: embCfg })
+            ]);
+            const qVec = queryVecs?.[0];
+            if (chunkVecs && Array.isArray(qVec) && qVec.length > 0) {
+                const semanticRanked = chunks
+                    .map(chunk => ({
+                        chunk,
+                        sim: cosineSimilarity(qVec, chunkVecs.get(chunk.chunkKey))
+                    }))
+                    .filter(item => item.sim > 0.05)
+                    .sort((a, b) => b.sim - a.sim);
+
+                // Reciprocal Rank Fusion (semantic weighted 1.4x + lexical weighted 1.0x)
+                const rrf = new Map();
+                const addRrf = (chunk, weight, rank) => {
+                    const prev = rrf.get(chunk.chunkKey) || { chunk, score: 0 };
+                    prev.score += weight / (60 + rank + 1);
+                    rrf.set(chunk.chunkKey, prev);
+                };
+                semanticRanked.slice(0, 80).forEach((item, rank) => addRrf(item.chunk, 1.4, rank));
+                lexicalScored.slice(0, 60).forEach((item, rank) => addRrf(item.chunk, 1.0, rank));
+
+                candidates = [...rrf.values()]
+                    .sort((a, b) => b.score - a.score)
+                    .map(v => v.chunk);
+                usedModes.push(`${embCfg.displayName} embeddings`);
+            }
+        } catch (err) {
+            console.warn('[CallQA] Embedding retrieval skipped, continuing with lexical/rerank:', err.message);
+        }
+    }
+
+    // Ensure enough candidate diversity before optional reranking
+    if (candidates.length < 40) {
+        const seenCand = new Set(candidates.map(c => c.chunkKey));
+        for (const kind of ['overview', 'decision', 'bookmark', 'topic', 'transcript', 'speaker']) {
+            for (const c of chunks) {
+                if (c.kind === kind && !seenCand.has(c.chunkKey)) {
+                    seenCand.add(c.chunkKey);
+                    candidates.push(c);
+                }
+                if (candidates.length >= 48) break;
+            }
+            if (candidates.length >= 48) break;
+        }
+    }
+
+    if (rerankCfg && candidates.length > 6) {
+        try {
+            const pool = candidates.slice(0, 48);
+            const docs = pool.map(c =>
+                `Call: ${c.recordingTitle} | ${c.kind} | ${c.speaker} [${c.timestampStr}]: ${c.text}`
+            );
+            const reranked = await rerankDocuments(retrievalQuery, docs, { topK: 34, config: rerankCfg });
+            if (Array.isArray(reranked) && reranked.length > 0) {
+                candidates = reranked.map(r => pool[r.index]).filter(Boolean);
+                usedModes.push(`${rerankCfg.displayName} rerank`);
+            }
+        } catch (err) {
+            console.warn('[CallQA] Voyage rerank skipped:', err.message);
+        }
+    }
+
+    // Pack selected excerpts within MAX_CONTEXT_CHARS budget
+    const selected = [];
+    const seen = new Set();
+    let usedChars = 0;
+
+    const pushBudget = (c) => {
+        if (!c || seen.has(c.chunkKey)) return false;
+        const size = c.text.length + 95;
+        if (usedChars + size > MAX_CONTEXT_CHARS && selected.length >= 12) return false;
+        seen.add(c.chunkKey);
+        selected.push(c);
+        usedChars += size;
+        return true;
+    };
+
+    for (const c of candidates) {
+        if (!pushBudget(c)) break;
+        if (selected.length >= 42) break;
+    }
+
+    // Supplement with overviews/decisions/bookmarks if budget remains
+    for (const kind of ['overview', 'decision', 'bookmark', 'topic']) {
+        for (const c of chunks) {
+            if (c.kind === kind) pushBudget(c);
+            if (selected.length >= 56 || usedChars >= MAX_CONTEXT_CHARS) break;
+        }
+        if (selected.length >= 56 || usedChars >= MAX_CONTEXT_CHARS) break;
+    }
+
+    return {
+        selected,
+        retrievalLabel: usedModes.length > 0 ? usedModes.join(' + ') : 'hybrid RAG'
+    };
+}
+
 function buildExtractiveAnswer(selectedChunks, metaIntent, lang) {
     if (selectedChunks.length === 0) {
         return getRefusalMessage('ungrounded', lang);
@@ -353,9 +518,7 @@ function buildExtractiveAnswer(selectedChunks, metaIntent, lang) {
 }
 
 async function synthesizeWithLlm(config, question, evidenceChunks, history = []) {
-    const contextBlock = evidenceChunks.map((c, idx) =>
-        `[${idx + 1}] Call: "${c.recordingTitle}" (#${c.channelName}) | Type: ${c.kind} | Time: ${c.timestampStr} | Speaker: ${c.speaker}\n${c.text}`
-    ).join('\n\n');
+    const contextBlock = evidenceChunks.map((c, idx) => formatChunkLine(c, idx)).join('\n\n');
 
     const systemPrompt = `You are Discord Calls Archive Assistant. You operate in STRICT CLOSED-BOOK MODE.
 
@@ -365,7 +528,7 @@ ABSOLUTE RULES:
 3. If the provided recorded call excerpts do NOT contain the answer to the user's question, return strictly:
    {"answered": false, "answer": "", "citedIds": []}
 4. When the excerpts DO contain the answer, return strictly valid JSON (no markdown fences):
-   {"answered": true, "answer": "Concise answer in the same language as the user's question, citing speakers and [MM:SS] timestamps.", "citedIds": [1, 2]}
+   {"answered": true, "answer": "Concise, helpful answer in the same language as the user's question, citing speakers and [MM:SS] timestamps.", "citedIds": [1, 2]}
 5. citedIds must contain ONLY the integer excerpt numbers [N] from RECORDED CALL EXCERPTS that directly support your answer.
 
 RECORDED CALL EXCERPTS:
@@ -373,9 +536,9 @@ ${contextBlock}`;
 
     const messages = [{ role: 'system', content: systemPrompt }];
     if (Array.isArray(history)) {
-        for (const h of history.slice(-4)) {
+        for (const h of history.slice(-8)) {
             if ((h?.role === 'user' || h?.role === 'assistant') && typeof h.content === 'string' && h.content.trim()) {
-                messages.push({ role: h.role, content: h.content.trim().slice(0, 800) });
+                messages.push({ role: h.role, content: h.content.trim().slice(0, 900) });
             }
         }
     }
@@ -394,9 +557,10 @@ ${contextBlock}`;
         body: JSON.stringify({
             model: config.model,
             temperature: 0.1,
-            max_tokens: 750,
+            max_tokens: 1000,
             messages
-        })
+        }),
+        signal: AbortSignal.timeout(LLM_TIMEOUT_MS)
     });
 
     if (!res.ok) {
@@ -462,7 +626,7 @@ async function answerFromRecordings({
             recordings.push(rec);
         }
     } else {
-        const listed = await db.listRecordings({ guildIds, guildId, limit: 25, offset: 0 });
+        const listed = await db.listRecordings({ guildIds, guildId, limit: 40, offset: 0 });
         for (const item of listed.items || []) {
             const full = await db.getRecordingById(item.id);
             if (full) recordings.push(full);
@@ -481,9 +645,10 @@ async function answerFromRecordings({
     }
 
     const chunks = buildEvidenceChunks(recordings);
-    const metaIntent = detectCallMetaIntent(cleanQuestion);
+    const retrievalQuery = buildRetrievalQuery(cleanQuestion, history);
+    const metaIntent = detectCallMetaIntent(cleanQuestion) || detectCallMetaIntent(retrievalQuery);
     const offTopic = looksLikeOffTopicPrompt(cleanQuestion);
-    const { scored, qTokens } = scoreChunks(chunks, cleanQuestion, offTopic ? null : metaIntent);
+    const { scored, qTokens } = scoreChunks(chunks, retrievalQuery, offTopic ? null : metaIntent);
     const best = scored[0] || null;
     const aiCfg = getSummaryConfig();
 
@@ -498,8 +663,7 @@ async function answerFromRecordings({
         quote: c.text.length > 180 ? `${c.text.slice(0, 177)}...` : c.text
     });
 
-    // When a real LLM provider IS configured: use full semantic RAG (supports cross-language PT/EN/ES & paraphrases!)
-    // while still short-circuiting obvious off-topic trivia/coding prompts before spending tokens.
+    // When a real LLM provider IS configured: use dynamic full-context or Hybrid Semantic + Voyage Rerank RAG
     if (aiCfg) {
         if (offTopic && (!best || best.matchedTokens < 2 || best.score < 4.5)) {
             return {
@@ -512,28 +676,12 @@ async function answerFromRecordings({
             };
         }
 
-        const llmContext = [];
-        const seen = new Set();
-        const pushChunk = (c) => {
-            const key = `${c.recordingId}:${c.kind}:${c.timestampSec}:${c.text.slice(0, 60)}`;
-            if (seen.has(key)) return;
-            seen.add(key);
-            llmContext.push(c);
-        };
-
-        // 1. Top lexical-matched excerpts first
-        for (const entry of scored) {
-            pushChunk(entry.chunk);
-            if (llmContext.length >= 16) break;
-        }
-        // 2. Supplement with overviews, decisions, bookmarks & recent transcript excerpts so semantic/cross-language queries always find context
-        for (const kind of ['overview', 'decision', 'bookmark', 'topic', 'transcript']) {
-            for (const c of chunks) {
-                if (c.kind === kind) pushChunk(c);
-                if (llmContext.length >= 24) break;
-            }
-            if (llmContext.length >= 24) break;
-        }
+        const { selected: llmContext, retrievalLabel } = await selectLlmContext({
+            chunks,
+            lexicalScored: scored,
+            retrievalQuery,
+            recordingId
+        });
 
         try {
             const llmRes = await synthesizeWithLlm(aiCfg, cleanQuestion, llmContext, history);
@@ -556,7 +704,7 @@ async function answerFromRecordings({
                 answer: llmRes.answer,
                 citations: citedChunks.slice(0, 6).map(toCitation),
                 recordingsSearched: recordings.length,
-                provider: `${aiCfg.displayName} (${aiCfg.model})`
+                provider: `${aiCfg.displayName} (${aiCfg.model}) · ${retrievalLabel}`
             };
         } catch (err) {
             console.warn('[CallQA] LLM synthesis failed, falling back to extractive grounded mode:', err.message);
@@ -588,9 +736,8 @@ async function answerFromRecordings({
     const selected = [];
     const seen = new Set();
     for (const entry of scored) {
-        const key = `${entry.chunk.recordingId}:${entry.chunk.kind}:${entry.chunk.timestampSec}:${entry.chunk.text.slice(0, 60)}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
+        if (seen.has(entry.chunk.chunkKey)) continue;
+        seen.add(entry.chunk.chunkKey);
         selected.push(entry.chunk);
         if (selected.length >= 14) break;
     }
@@ -607,5 +754,6 @@ async function answerFromRecordings({
 
 module.exports = {
     answerFromRecordings,
+    buildRetrievalQuery,
     REFUSAL_SENTINEL
 };

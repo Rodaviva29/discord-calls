@@ -1002,6 +1002,41 @@ async function runDbAndWebTests() {
         assert.strictEqual(cm.formatSkeletonName('g1', 'Lobby', 4), 'Lobby IV');
         const cm2 = new ChannelManager({ getGuildState: () => ({ settings: { skeletonNameFormat: '{baseName} {number:02}' } }) });
         assert.strictEqual(cm2.formatSkeletonName('g1', 'Lobby', 3), 'Lobby 03');
+
+        // Verify Audit Log recordings category includes audio transcription & Ask calls events
+        assert(db.AUDIT_CATEGORIES.recordings.includes('audio_transcribed'));
+        assert(db.AUDIT_CATEGORIES.recordings.includes('audio_transcribe_failed'));
+        assert(db.AUDIT_CATEGORIES.recordings.includes('call_qa_asked'));
+
+        // Verify Voyage AI embedding + rerank provider routing & cosine similarity + history-aware follow-up query
+        const aiProvider = require('../src/utils/aiProvider');
+        const embeddings = require('../src/utils/embeddings');
+        const callQa = require('../src/utils/callQa');
+        const prevVoyage = process.env.VOYAGE_API_KEY;
+        const prevEmbProv = process.env.EMBEDDING_PROVIDER;
+        try {
+            process.env.VOYAGE_API_KEY = 'pa-test-voyage-key';
+            delete process.env.EMBEDDING_PROVIDER;
+            const embCfg = aiProvider.getEmbeddingConfig();
+            const rrCfg = aiProvider.getRerankConfig();
+            assert.strictEqual(embCfg.provider, 'voyage');
+            assert.strictEqual(embCfg.model, 'voyage-3.5-lite');
+            assert.strictEqual(embCfg.supportsInputType, true);
+            assert.strictEqual(rrCfg.provider, 'voyage');
+            assert.strictEqual(rrCfg.model, 'rerank-2-lite');
+        } finally {
+            if (prevVoyage === undefined) delete process.env.VOYAGE_API_KEY;
+            else process.env.VOYAGE_API_KEY = prevVoyage;
+            if (prevEmbProv === undefined) delete process.env.EMBEDDING_PROVIDER;
+            else process.env.EMBEDDING_PROVIDER = prevEmbProv;
+        }
+        assert(Math.abs(embeddings.cosineSimilarity([1, 0, 0], [1, 0, 0]) - 1) < 1e-6);
+        assert(Math.abs(embeddings.cosineSimilarity([1, 0, 0], [0, 1, 0])) < 1e-6);
+        const followUpQ = callQa.buildRetrievalQuery('E o que ela respondeu a isso?', [
+            { role: 'user', content: 'What did Sofia decide about Cloudflare R2?' },
+            { role: 'assistant', content: 'Sofia approved Cloudflare R2.' }
+        ]);
+        assert(followUpQ.includes('Cloudflare R2'), 'Expected follow-up query to inherit recent topic context');
     } finally {
         server.closeAllConnections?.();
         await new Promise(resolve => server.close(resolve));

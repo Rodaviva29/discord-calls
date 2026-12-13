@@ -232,6 +232,18 @@ async function initDatabase() {
             last_used_at BIGINT,
             created_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT
         );
+
+        CREATE TABLE IF NOT EXISTS recording_embeddings (
+            chunk_key TEXT NOT NULL,
+            recording_id TEXT NOT NULL REFERENCES recordings(id) ON DELETE CASCADE,
+            model TEXT NOT NULL,
+            vector_json JSONB NOT NULL,
+            created_at BIGINT NOT NULL DEFAULT (EXTRACT(EPOCH FROM NOW()) * 1000)::BIGINT,
+            PRIMARY KEY (chunk_key, model)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_rec_embeddings_rec_model
+            ON recording_embeddings(recording_id, model);
     `);
 
     schemaInitialized = true;
@@ -1127,7 +1139,17 @@ function logVoiceEvent(guildId, eventType, { userId = null, channelId = null, me
 const AUDIT_CATEGORIES = {
     ratelimit: ['rate_limit_hit', 'user_blacklisted', 'user_unbanned'],
     channels: ['office_created', 'office_deleted', 'office_action', 'skeleton_created'],
-    recordings: ['recording_started', 'recording_stopped', 'recording_deleted', 'marker_added', 'marker_updated', 'marker_deleted'],
+    recordings: [
+        'recording_started',
+        'recording_stopped',
+        'recording_deleted',
+        'marker_added',
+        'marker_updated',
+        'marker_deleted',
+        'audio_transcribed',
+        'audio_transcribe_failed',
+        'call_qa_asked'
+    ],
     settings: ['config_updated', 'trigger_added', 'trigger_removed', 'template_added', 'template_removed']
 };
 
@@ -1591,6 +1613,48 @@ async function deleteApiKey(id) {
     return res.rowCount > 0;
 }
 
+async function getRecordingEmbeddings(recordingIds, model) {
+    const map = new Map();
+    if (!Array.isArray(recordingIds) || recordingIds.length === 0 || !model) return map;
+    try {
+        const pool = getPool();
+        const res = await pool.query(
+            `SELECT chunk_key, vector_json
+             FROM recording_embeddings
+             WHERE recording_id = ANY($1::text[]) AND model = $2`,
+            [recordingIds, model]
+        );
+        for (const row of res.rows || []) {
+            if (Array.isArray(row.vector_json) && row.vector_json.length > 0) {
+                map.set(row.chunk_key, row.vector_json);
+            }
+        }
+    } catch {}
+    return map;
+}
+
+async function saveRecordingEmbeddings(entries) {
+    if (!Array.isArray(entries) || entries.length === 0) return 0;
+    const pool = getPool();
+    const now = Date.now();
+    let saved = 0;
+    for (const item of entries) {
+        if (!item?.chunkKey || !item?.recordingId || !item?.model || !Array.isArray(item.vector)) continue;
+        try {
+            await pool.query(
+                `INSERT INTO recording_embeddings (chunk_key, recording_id, model, vector_json, created_at)
+                 VALUES ($1, $2, $3, $4::jsonb, $5)
+                 ON CONFLICT (chunk_key, model) DO UPDATE SET
+                    vector_json = EXCLUDED.vector_json,
+                    created_at = EXCLUDED.created_at`,
+                [item.chunkKey, item.recordingId, item.model, JSON.stringify(item.vector), now]
+            );
+            saved += 1;
+        } catch {}
+    }
+    return saved;
+}
+
 module.exports = {
     getPool,
     setPoolForTests,
@@ -1611,6 +1675,7 @@ module.exports = {
     getKnowledgeGraph,
     deleteRecording,
     logVoiceEvent,
+    AUDIT_CATEGORIES,
     listAuditLogs,
     getAnalytics,
     listChatSessions,
@@ -1626,5 +1691,7 @@ module.exports = {
     listApiKeys,
     createApiKey,
     verifyApiKey,
-    deleteApiKey
+    deleteApiKey,
+    getRecordingEmbeddings,
+    saveRecordingEmbeddings
 };

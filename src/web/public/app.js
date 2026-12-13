@@ -2939,10 +2939,11 @@
     const guildNames = new Map(state.guilds.map(g => [g.id, g.name]));
 
     const eventIcon = (type) => {
-      if (type === 'rate_limit_hit' || type === 'user_blacklisted') return UI.icon('warning', { size: 18 });
+      if (type === 'rate_limit_hit' || type === 'user_blacklisted' || type === 'audio_transcribe_failed') return UI.icon('warning', { size: 18 });
       if (type === 'user_unbanned') return UI.icon('checkmark', { size: 18 });
       if (type.startsWith('config_') || type.startsWith('trigger_') || type.startsWith('template_')) return UI.icon('settings', { size: 18 });
-      if (type.startsWith('recording_')) return UI.icon('headphones', { size: 18 });
+      if (type.startsWith('recording_') || type === 'audio_transcribed') return UI.icon('headphones', { size: 18 });
+      if (type === 'call_qa_asked') return UI.icon('message', { size: 18 });
       if (type.startsWith('marker_')) return UI.icon('bookmark', { size: 18 });
       if (type.startsWith('skeleton_')) return UI.icon('cube', { size: 18 });
       return UI.icon('headset', { size: 18 });
@@ -2991,7 +2992,7 @@
                 .map(([k, v]) => `<span class="tag mono">${esc(k)}: ${esc(typeof v === 'object' ? JSON.stringify(v) : String(v))}</span>`)
                 .join('')
             : '';
-          const isWarn = ev.event_type === 'rate_limit_hit' || ev.event_type === 'user_blacklisted';
+          const isWarn = ev.event_type === 'rate_limit_hit' || ev.event_type === 'user_blacklisted' || ev.event_type === 'audio_transcribe_failed';
           return `
             <div class="list-row ${isWarn ? 'warn-row' : ''}">
               <div class="row-between">
