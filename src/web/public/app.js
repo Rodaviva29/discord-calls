@@ -133,6 +133,9 @@
       $('loginError').classList.add('hidden');
     }
     UI.translateTree($('authScreen'));
+    requestAnimationFrame(() => {
+      document.querySelectorAll('#authScreen .pop-seg').forEach(el => el._syncIndicator?.(true));
+    });
   }
 
   function syncProfileGuildLabel() {
@@ -958,7 +961,7 @@
           <div class="page-sub">Explore relationships between calls, speakers, recurring topics, decisions, and bookmarks</div>
         </div>
         <div class="page-head-actions">
-          <div id="kgCallsFilter" style="min-width:210px"></div>
+          <div id="kgCallsFilter" class="kg-calls-filter"></div>
           <button type="button" class="btn btn-secondary btn-sm ${state.kgSelectedRecordingIds.length > 0 ? '' : 'hidden'}" id="clearKgCallsBtn">${UI.icon('x', { size: 14 })}<span>Clear</span></button>
           <button class="btn btn-secondary btn-sm" id="refreshKgBtn">${UI.icon('reset', { size: 16 })}<span>Refresh</span></button>
         </div>
@@ -4238,7 +4241,7 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
     const mqLight = window.matchMedia?.('(prefers-color-scheme: light)');
     let themePref = localStorage.getItem('dc_theme') || 'dark';
     const syncPopSliders = (instant = false) => {
-      document.querySelectorAll('#profilePopover .pop-seg').forEach(el => el._syncIndicator?.(instant));
+      document.querySelectorAll('#profilePopover .pop-seg, #authScreen .pop-seg').forEach(el => el._syncIndicator?.(instant));
     };
     const applyTheme = (pref, instant = false) => {
       themePref = ['system', 'light', 'dark'].includes(pref) ? pref : 'dark';
@@ -4251,6 +4254,7 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
       syncPopSliders(instant);
     };
     UI.enhanceSlidingGroups($('profilePopover'));
+    UI.enhanceSlidingGroups($('authScreen'));
     applyTheme(themePref, true);
     mqLight?.addEventListener?.('change', () => { if (themePref === 'system') applyTheme('system', true); });
     document.querySelectorAll('[data-theme-choice]').forEach(btn => {
