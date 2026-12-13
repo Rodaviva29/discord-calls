@@ -9,7 +9,7 @@
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![AI Providers](https://img.shields.io/badge/AI-Groq%20%7C%20OpenAI%20%7C%20Gemini%20%7C%20Voyage%20%7C%20Ollama-111111)](#ai-embeddings--reranking-providers)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ED?logo=docker&logoColor=white)](./docker-compose.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](./LICENSE)
 
 </div>
 
@@ -42,7 +42,7 @@
 - **Follow-Up Aware & Multi-Language (`EN`, `PT`, `ES`)** — Understands cross-language queries and inherits topic context across conversational follow-ups, with clickable speaker + `[MM:SS]` citations that jump straight to the exact moment in the recording.
 - **Zero-AI Graceful Fallback** — Every non-AI feature works 100% offline, and when no AI key is set, the AI Agent falls back to strict extractive archive search with zero hallucinations.
 
-### PostgreSQL Database & Web Control Panel (`feat/web-panel-db`)
+### Web Control Panel
 - **PostgreSQL Persistence (`pg`)** — Stores per-guild settings, recordings, transcripts, speaker metrics, bookmarks, chat sessions, worker bots, API keys, embedding cache, audit events, and auth sessions (auto-initializing schema and migrating legacy `src/config/guilds/*.json` files on startup). Includes `postgres:16-alpine` in `docker-compose.yml`.
 - **Better Auth via Discord OAuth2 + Per-Server RBAC** — Clean Discord OAuth2 sign-in with automatic per-server permission checks (**Administrator** or **Manage Server**, plus optional `WEB_PANEL_ADMIN_IDS` super-admins).
 - **Modern Graphite Web Control Panel (`http://localhost:3000`)**:
@@ -318,7 +318,7 @@ Contributions are welcome! See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for guidel
 
 ## License
 
-Distributed under the **MIT License**. See [`LICENSE`](./LICENSE) for details.
+Distributed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**. Anyone hosting a modified version as a network service must release their full source code under the same license. See [`LICENSE`](./LICENSE) for details.
 
 <div align="center">
 
