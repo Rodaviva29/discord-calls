@@ -1260,7 +1260,7 @@
     'Operations': 'Operações',
     'Overview': 'Visão geral',
     'Recordings': 'Gravações',
-    'Ask calls': 'Perguntar às calls',
+    'AI Agent': 'AI Agent',
     'Knowledge': 'Conhecimento',
     'Bookmarks': 'Marcadores',
     'Live voice': 'Voz ao vivo',
@@ -1277,7 +1277,7 @@
     'Navigate': 'Navegar',
     'Open': 'Abrir',
     'Close': 'Fechar',
-    'Type a command, search recordings, or ask calls…': 'Escreve um comando, pesquisa gravações ou pergunta às calls…',
+    'Type a command, search recordings, or ask AI Agent…': 'Escreve um comando, pesquisa gravações ou pergunta ao AI Agent…',
 
     // Overview
     'Voice analytics, recordings & call intelligence': 'Analítica de voz, gravações e inteligência de chamadas',
@@ -1343,8 +1343,8 @@
     'Multi-range MP3 clips are concatenated seamlessly via FFmpeg.': 'Clips MP3 multi-intervalo são concatenados automaticamente via FFmpeg.',
     'Export selected excerpt': 'Exportar excerto selecionado',
 
-    // Ask calls
-    'Multi-session AI chat strictly grounded in recorded call audio transcripts, bookmarks, and decisions — refuses anything outside the recordings': 'Chat de IA multi-sessão estritamente baseado nas transcrições, marcadores e decisões das chamadas gravadas — recusa tudo fora das gravações',
+    // AI Agent
+    'Multi-session AI agent grounded in recorded call transcripts, sentiments, speaker metrics, bookmarks, actions, and decisions — refuses anything outside the recordings': 'Agente IA multi-sessão baseado nas transcrições, sentimentos, métricas de speakers, marcadores, ações e decisões das chamadas — recusa tudo fora das gravações',
     'Recorded audio only': 'Apenas áudio gravado',
     'Sessions': 'Sessões',
     'New chat': 'Novo chat',

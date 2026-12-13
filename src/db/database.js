@@ -937,21 +937,31 @@ async function listBookmarks({ guildIds = null, guildId = null, recordingId = nu
     };
 }
 
-async function getKnowledgeGraph({ guildIds = null, guildId = null } = {}) {
+async function getKnowledgeGraph({ guildIds = null, guildId = null, recordingIds = null } = {}) {
     const pool = getPool();
     const params = [];
-    let whereSql = '';
+    const where = [];
 
     if (guildId) {
         params.push(guildId);
-        whereSql = 'WHERE r.guild_id = $1';
+        where.push(`r.guild_id = $${params.length}`);
     } else if (Array.isArray(guildIds)) {
         if (guildIds.length === 0) {
             return { nodes: [], edges: [], stats: { calls: 0, speakers: 0, topics: 0, decisions: 0, bookmarks: 0 } };
         }
         params.push(guildIds);
-        whereSql = 'WHERE r.guild_id = ANY($1::text[])';
+        where.push(`r.guild_id = ANY($${params.length}::text[])`);
     }
+
+    const cleanRecIds = Array.isArray(recordingIds)
+        ? recordingIds.map(s => String(s || '').trim()).filter(Boolean)
+        : [];
+    if (cleanRecIds.length > 0) {
+        params.push(cleanRecIds);
+        where.push(`r.id = ANY($${params.length}::text[])`);
+    }
+
+    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
 
     const [recsRes, partsRes, marksRes] = await Promise.all([
         pool.query(

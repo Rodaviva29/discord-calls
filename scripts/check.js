@@ -996,6 +996,22 @@ async function runDbAndWebTests() {
         const v1Ask = await v1AskRes.json();
         assert.strictEqual(v1Ask.answered, true);
 
+        // Verify AI Agent answers sentiment/emotion queries & Knowledge Graph filters by recordingIds
+        const emoAskRes = await fetch(`${base}/api/chat/ask`, {
+            method: 'POST',
+            headers: { ...authHeaders, 'Content-Type': 'application/json' },
+            body: JSON.stringify({ guildId: 'guild_1', question: 'What was the sentiment and tone of the call?' })
+        });
+        assert.strictEqual(emoAskRes.status, 200);
+        const emoAsk = await emoAskRes.json();
+        assert.strictEqual(emoAsk.answered, true);
+        assert(emoAsk.answer.toLowerCase().includes('sentiment') || emoAsk.answer.toLowerCase().includes('tone') || emoAsk.answer.includes('/100'));
+
+        const kgFilteredRes = await fetch(`${base}/api/knowledge-graph?guildId=guild_1&recordingIds=rec_ci_1`, { headers: authHeaders });
+        assert.strictEqual(kgFilteredRes.status, 200);
+        const kgFiltered = await kgFilteredRes.json();
+        assert.strictEqual(kgFiltered.stats.calls, 1);
+
         // Verify skeleton numbering format helpers (digits, zero-padded, roman)
         const ChannelManager = require('../src/managers/ChannelManager');
         const cm = new ChannelManager({ getGuildState: () => ({ settings: { skeletonNameFormat: '{baseName} {roman}' } }) });

@@ -932,7 +932,17 @@
   // ---- View: Cross-Call Knowledge ----
   async function renderKnowledge() {
     const gid = state.selectedGuildId;
-    const graph = await api(`/api/knowledge-graph${gid ? `?guildId=${encodeURIComponent(gid)}` : ''}`);
+    if (!Array.isArray(state.kgSelectedRecordingIds)) state.kgSelectedRecordingIds = [];
+
+    const recsData = await api(`/api/recordings?${gid ? `guildId=${encodeURIComponent(gid)}&` : ''}limit=50`).catch(() => ({ items: [] }));
+    const allRecs = recsData.items || [];
+    const validIds = new Set(allRecs.map(r => r.id));
+    state.kgSelectedRecordingIds = state.kgSelectedRecordingIds.filter(id => validIds.has(id));
+
+    const qs = new URLSearchParams();
+    if (gid) qs.set('guildId', gid);
+    if (state.kgSelectedRecordingIds.length > 0) qs.set('recordingIds', state.kgSelectedRecordingIds.join(','));
+    const graph = await api(`/api/knowledge-graph${qs.toString() ? `?${qs.toString()}` : ''}`);
     const st = graph.stats || { calls: 0, speakers: 0, topics: 0, decisions: 0, bookmarks: 0 };
 
     $('viewRoot').innerHTML = `
@@ -941,7 +951,11 @@
           <h1 class="head-with-icon">${UI.icon('globe', { size: 26 })}<span>Knowledge</span></h1>
           <div class="page-sub">Explore relationships between calls, speakers, recurring topics, decisions, and bookmarks</div>
         </div>
-        <button class="btn btn-secondary btn-sm" id="refreshKgBtn">${UI.icon('reset', { size: 16 })}<span>Refresh</span></button>
+        <div class="page-head-actions">
+          <div id="kgCallsFilter" style="min-width:210px"></div>
+          ${state.kgSelectedRecordingIds.length > 0 ? `<button type="button" class="btn btn-secondary btn-sm" id="clearKgCallsBtn">${UI.icon('x', { size: 14 })}<span>Clear</span></button>` : ''}
+          <button class="btn btn-secondary btn-sm" id="refreshKgBtn">${UI.icon('reset', { size: 16 })}<span>Refresh</span></button>
+        </div>
       </div>
 
       <section class="kpi-row kpi-row-5">
@@ -957,10 +971,28 @@
       </section>
     `;
 
+    UI.mountMultiSelect($('kgCallsFilter'), {
+      label: UI.getLang() === 'pt' ? 'Calls' : 'Calls',
+      placeholder: UI.getLang() === 'pt' ? `Todas as calls (${allRecs.length})` : `All calls (${allRecs.length})`,
+      options: allRecs.map(r => ({ value: r.id, label: `${r.title} (${r.duration_str})` })),
+      selected: state.kgSelectedRecordingIds,
+      onChange: (next) => {
+        state.kgSelectedRecordingIds = next;
+        renderKnowledge();
+      }
+    });
+
+    if ($('clearKgCallsBtn')) {
+      $('clearKgCallsBtn').onclick = () => {
+        state.kgSelectedRecordingIds = [];
+        renderKnowledge();
+      };
+    }
     $('refreshKgBtn').onclick = () => renderKnowledge();
     UI.mountKnowledgeGraph($('globalKgHost'), graph, {
       onOpenRecording: (recId, seekSec) => navigate('recording-detail', recId, seekSec ? { t: seekSec } : null)
     });
+    UI.translateTree($('viewRoot'));
   }
 
   // ---- View: Bookmarks & Notes Hub ----
@@ -3568,9 +3600,9 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
     const suggestions = recordings.length > 0
       ? [
           'What decisions were made in the recorded calls?',
-          'Summarize what was discussed in the latest recording',
-          'Which bookmarks were saved across recordings?',
-          'Who spoke in the recorded calls?',
+          'How was the overall sentiment and tone across calls?',
+          'Which bookmarks and action items were saved?',
+          'Who spoke the most and what was their speaking pace?',
           'What is the capital of France?'
         ]
       : [];
@@ -3579,8 +3611,8 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
       <div class="chat-page-wrap">
         <div class="page-head">
           <div>
-            <h1 class="head-with-icon">${UI.icon('message', { size: 26 })}<span>Ask calls</span></h1>
-            <div class="page-sub">Multi-session AI chat strictly grounded in recorded call audio transcripts, bookmarks, and decisions — refuses anything outside the recordings</div>
+            <h1 class="head-with-icon">${UI.icon('message', { size: 26 })}<span>AI Agent</span></h1>
+            <div class="page-sub">Multi-session AI agent grounded in recorded call transcripts, sentiments, speaker metrics, bookmarks, actions, and decisions — refuses anything outside the recordings</div>
           </div>
           <div class="row-gap">
             <span class="chat-guard-pill">
@@ -3919,7 +3951,7 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
       const navItems = [
         { id: 'nav:overview', title: 'Overview', sub: 'Dashboard & analytics', icon: 'home', run: () => navigate('overview') },
         { id: 'nav:recordings', title: 'Recordings', sub: 'Search calls & transcripts', icon: 'headphones', run: () => navigate('recordings') },
-        { id: 'nav:chat', title: 'Ask calls', sub: 'Chat grounded in recorded audio', icon: 'message', run: () => navigate('chat') },
+        { id: 'nav:chat', title: 'AI Agent', sub: 'Ask about transcripts, sentiments & decisions', icon: 'message', run: () => navigate('chat') },
         { id: 'nav:knowledge', title: 'Knowledge', sub: 'Speakers, topics & decisions', icon: 'globe', run: () => navigate('knowledge') },
         { id: 'nav:bookmarks', title: 'Bookmarks & notes', sub: 'Saved call moments', icon: 'bookmark', run: () => navigate('bookmarks') },
         { id: 'nav:live', title: 'Live voice', sub: 'Active recordings & rooms', icon: 'headset', run: () => navigate('live') },
@@ -3952,7 +3984,7 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
       const actionItems = [
         ...(q.length >= 2 ? [{
           id: 'act:ask',
-          title: `Ask calls: "${query.trim()}"`,
+          title: `AI Agent: "${query.trim()}"`,
           sub: 'Answer strictly from recordings',
           icon: 'message',
           run: () => {

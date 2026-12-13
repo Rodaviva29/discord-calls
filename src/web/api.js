@@ -367,9 +367,14 @@ async function handleApiRequest(req, res, urlObj, client) {
         if (requestedGuildId && !auth.canAccessGuild(allowedGuildIds, requestedGuildId)) {
             return sendJson(res, 403, { error: 'Forbidden: you do not manage this server' });
         }
+        const rawRecIds = urlObj.searchParams.get('recordingIds') || urlObj.searchParams.get('recordingId') || '';
+        const recordingIds = rawRecIds
+            ? rawRecIds.split(',').map(s => s.trim()).filter(Boolean)
+            : null;
         const rawGraph = await db.getKnowledgeGraph({
             guildIds: allowedGuildIds,
-            guildId: requestedGuildId
+            guildId: requestedGuildId,
+            recordingIds
         });
         const graph = await clusterKnowledgeGraph(rawGraph);
         return sendJson(res, 200, graph);

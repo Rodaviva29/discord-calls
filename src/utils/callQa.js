@@ -63,10 +63,10 @@ function parseTimestampStr(str) {
 
 function detectLanguage(question, fallback = 'en') {
     const q = normalizeText(question);
-    if (/\b(quais|qual|decisoes|gravac|gravado|chamada|resumo|falaram|disse|topicos|marcadores|sobre o que|quem falou|na call|combinaram|respondeu)\b/.test(q)) {
+    if (/\b(quais|qual|decisoes|gravac|gravado|chamada|resumo|falaram|disse|topicos|marcadores|sobre o que|quem falou|na call|combinaram|respondeu|sentimentos?|emocoes|emocao|humor|tarefas?|acoes|duvidas|questoes|duracao|pausas?)\b/.test(q)) {
         return 'pt';
     }
-    if (/\b(cuales|grabacion|llamada|resumen|hablaron|dijo|temas|decisiones|marcadores|quien hablo|acordaron)\b/.test(q)) {
+    if (/\b(cuales|grabacion|llamada|resumen|hablaron|dijo|temas|decisiones|marcadores|quien hablo|acordaron|sentimientos?|emociones|tareas?|duracion)\b/.test(q)) {
         return 'es';
     }
     return fallback || 'en';
@@ -97,6 +97,18 @@ function getRefusalMessage(reason, lang = 'en') {
  */
 function detectCallMetaIntent(question) {
     const q = normalizeText(question);
+    if (/\b(sentiment|sentiments|emotion|emotions|tone|tones|mood|feeling|feelings|vibe|sentimento|sentimentos|emocao|emocoes|tom|humor|clima|sentimiento|emociones)\b/.test(q)) {
+        return 'emotions';
+    }
+    if (/\b(action items?|next steps?|tasks?|todo|to-do|acoes|acao|tarefas?|proximos passos|pendencias|tareas?)\b/.test(q)) {
+        return 'actions';
+    }
+    if (/\b(open questions?|unresolved|pending questions?|questoes em aberto|duvidas|perguntas em aberto|preguntas abiertas)\b/.test(q)) {
+        return 'questions';
+    }
+    if (/\b(duration|how long|wpm|pace|pauses?|word count|stats|statistics|duracao|quanto tempo|pausas?|palavras|estatisticas|duracion)\b/.test(q)) {
+        return 'stats';
+    }
     if (/\b(decision|decisions|decided|decisao|decisoes|decidiram|decidio|decisiones|acordaram|aprovado|approved)\b/.test(q)) {
         return 'decisions';
     }
@@ -257,9 +269,12 @@ function buildEvidenceChunks(recordings) {
             });
         }
 
-        // 6. Speaker insights
+        // 6. Speaker insights & speaking metrics (talk time, share, turns, WPM, tone, role)
         for (const p of rec.participants || []) {
-            const summaryText = `${p.display_name} spoke for ${formatTs(p.talk_sec)} (${p.share_pct}% share${p.role ? `, ${p.role}` : ''})${p.summary ? `: ${p.summary}` : ''}`;
+            const pacePart = p.wpm ? `, ${p.wpm} wpm` : '';
+            const turnsPart = p.turns ? `, ${p.turns} turns` : '';
+            const tonePart = p.tone ? `, tone: ${p.tone}` : '';
+            const summaryText = `${p.display_name} spoke for ${formatTs(p.talk_sec)} (${p.share_pct}% share${turnsPart}${pacePart}${p.role ? `, role: ${p.role}` : ''}${tonePart})${p.summary ? `: ${p.summary}` : ''}`;
             pushItem({
                 ...base,
                 kind: 'speaker',
@@ -267,10 +282,106 @@ function buildEvidenceChunks(recordings) {
                 timestampSec: 0,
                 timestampStr: '00:00',
                 text: summaryText,
-                searchText: normalizeText(`speaker ${p.display_name} ${p.role || ''} ${p.summary || ''} ${rec.title || ''}`),
-                tokens: new Set(tokenize(`${p.display_name} ${p.role || ''} ${p.summary || ''} ${rec.title || ''}`))
+                searchText: normalizeText(`speaker participant stats pace wpm tone ${p.display_name} ${p.role || ''} ${p.tone || ''} ${p.summary || ''} ${rec.title || ''}`),
+                tokens: new Set(tokenize(`speaker ${p.display_name} ${p.role || ''} ${p.tone || ''} ${p.summary || ''} ${rec.title || ''}`))
             });
         }
+
+        // 7. Emotions, sentiment score, breakdown, per-speaker tones & key emotional moments
+        const emo = analysis.emotions || {};
+        const overallTone = emo.overallTone || rec.overall_tone;
+        const sentScore = emo.sentimentScore ?? rec.sentiment_score;
+        const bPos = emo.breakdown?.positive ?? rec.sentiment_positive;
+        const bNeu = emo.breakdown?.neutral ?? rec.sentiment_neutral;
+        const bCon = emo.breakdown?.concerned ?? rec.sentiment_concerned;
+        if (overallTone || sentScore !== undefined) {
+            const emoText = `Overall tone: ${overallTone || 'Neutral'} | Sentiment score: ${sentScore ?? 50}/100 (Positive ${bPos ?? 0}%, Neutral ${bNeu ?? 0}%, Concerned ${bCon ?? 0}%).`;
+            pushItem({
+                ...base,
+                kind: 'emotion',
+                speaker: 'Sentiment Analysis',
+                timestampSec: 0,
+                timestampStr: '00:00',
+                text: emoText,
+                searchText: normalizeText(`emotion emotions sentiment tone mood feeling humor sentimento emocoes ${overallTone || ''} ${emoText} ${rec.title || ''}`),
+                tokens: new Set(tokenize(`emotion sentiment tone mood feeling positive neutral concerned ${overallTone || ''} ${rec.title || ''}`))
+            });
+        }
+        for (const st of emo.speakerTones || []) {
+            if (!st?.speaker) continue;
+            const stText = `${st.speaker}'s emotional tone was ${st.tone || 'Neutral'}${st.note ? ` — ${st.note}` : ''}`;
+            pushItem({
+                ...base,
+                kind: 'emotion',
+                speaker: st.speaker,
+                timestampSec: 0,
+                timestampStr: '00:00',
+                text: stText,
+                searchText: normalizeText(`emotion sentiment speaker tone ${st.speaker} ${st.tone || ''} ${st.note || ''} ${rec.title || ''}`),
+                tokens: new Set(tokenize(`emotion sentiment tone ${st.speaker} ${st.tone || ''} ${st.note || ''} ${rec.title || ''}`))
+            });
+        }
+        for (const km of emo.keyMoments || []) {
+            if (!km?.description) continue;
+            const sec = parseTimestampStr(km.timestamp);
+            const kmText = `Key emotional moment (${km.emotion || 'Highlight'}): ${km.description}`;
+            pushItem({
+                ...base,
+                kind: 'emotion',
+                speaker: km.emotion || 'Moment',
+                timestampSec: sec,
+                timestampStr: km.timestamp || formatTs(sec),
+                text: kmText,
+                searchText: normalizeText(`emotion sentiment key moment ${km.emotion || ''} ${km.description} ${rec.title || ''}`),
+                tokens: new Set(tokenize(`emotion sentiment moment ${km.emotion || ''} ${km.description} ${rec.title || ''}`))
+            });
+        }
+
+        // 8. Action items
+        for (const ai of analysis.actionItems || []) {
+            if (!ai?.task) continue;
+            const text = `${ai.task}${ai.owner ? ` [Owner: ${ai.owner}]` : ''}${ai.priority ? ` [Priority: ${ai.priority}]` : ''}`;
+            pushItem({
+                ...base,
+                kind: 'action',
+                speaker: ai.owner || 'Unassigned',
+                timestampSec: 0,
+                timestampStr: '00:00',
+                text,
+                searchText: normalizeText(`action item task next step ${ai.task} ${ai.owner || ''} ${ai.priority || ''} ${rec.title || ''}`),
+                tokens: new Set(tokenize(`action task ${ai.task} ${ai.owner || ''} ${ai.priority || ''} ${rec.title || ''}`))
+            });
+        }
+
+        // 9. Open questions
+        for (const oq of analysis.openQuestions || []) {
+            const qText = String(oq || '').trim();
+            if (!qText) continue;
+            pushItem({
+                ...base,
+                kind: 'question',
+                speaker: 'Open Question',
+                timestampSec: 0,
+                timestampStr: '00:00',
+                text: qText,
+                searchText: normalizeText(`open question unresolved pending ${qText} ${rec.title || ''}`),
+                tokens: new Set(tokenize(`question unresolved ${qText} ${rec.title || ''}`))
+            });
+        }
+
+        // 10. Call metadata & stats (duration, words, pauses, mode, date)
+        const recordedIso = rec.recorded_at ? new Date(Number(rec.recorded_at)).toISOString().slice(0, 16).replace('T', ' ') : '';
+        const statsText = `Call stats for "${rec.title || 'Voice Call'}" in #${rec.channel_name || 'voice'}: duration ${rec.duration_str || formatTs(rec.duration_sec)}, ${rec.participant_count || (rec.participants || []).length} participant(s), ${rec.word_count || 0} words spoken, ${rec.pause_count || 0} pause(s), mode: ${rec.mode || 'auto'}${recordedIso ? `, recorded at ${recordedIso} UTC` : ''}.`;
+        pushItem({
+            ...base,
+            kind: 'stats',
+            speaker: 'Call Metadata',
+            timestampSec: 0,
+            timestampStr: '00:00',
+            text: statsText,
+            searchText: normalizeText(`stats duration words pauses channel mode date ${statsText}`),
+            tokens: new Set(tokenize(`stats duration words pauses mode ${rec.title || ''} ${rec.channel_name || ''}`))
+        });
     }
 
     return chunks;
@@ -326,13 +437,17 @@ function scoreChunks(chunks, question, metaIntent) {
             else if (chunk.kind === 'decision' || chunk.kind === 'bookmark') score += 0.4;
         }
 
-        // Meta-intent boost when user explicitly asks for decisions/bookmarks/topics/overview/speakers
+        // Meta-intent boost when user explicitly asks for emotions/actions/questions/stats/decisions/bookmarks/topics/overview/speakers
         if (metaIntent) {
-            if (metaIntent === 'decisions' && chunk.kind === 'decision') score += 3.5;
+            if (metaIntent === 'emotions' && chunk.kind === 'emotion') score += 4.0;
+            else if (metaIntent === 'actions' && chunk.kind === 'action') score += 4.0;
+            else if (metaIntent === 'questions' && chunk.kind === 'question') score += 4.0;
+            else if (metaIntent === 'stats' && (chunk.kind === 'stats' || chunk.kind === 'speaker')) score += 3.8;
+            else if (metaIntent === 'decisions' && chunk.kind === 'decision') score += 3.5;
             else if (metaIntent === 'bookmarks' && chunk.kind === 'bookmark') score += 3.5;
             else if (metaIntent === 'topics' && chunk.kind === 'topic') score += 3.5;
             else if (metaIntent === 'speakers' && chunk.kind === 'speaker') score += 3.5;
-            else if (metaIntent === 'overview' && (chunk.kind === 'overview' || chunk.kind === 'decision' || chunk.kind === 'topic')) {
+            else if (metaIntent === 'overview' && (chunk.kind === 'overview' || chunk.kind === 'decision' || chunk.kind === 'topic' || chunk.kind === 'emotion')) {
                 score += chunk.kind === 'overview' ? 3.5 : 2.0;
             }
         }
@@ -459,13 +574,13 @@ async function selectLlmContext({ chunks, lexicalScored, retrievalQuery, recordi
         if (selected.length >= 42) break;
     }
 
-    // Supplement with overviews/decisions/bookmarks if budget remains
-    for (const kind of ['overview', 'decision', 'bookmark', 'topic']) {
+    // Supplement with overviews/emotions/decisions/actions/bookmarks if budget remains
+    for (const kind of ['overview', 'emotion', 'decision', 'action', 'bookmark', 'topic', 'stats']) {
         for (const c of chunks) {
             if (c.kind === kind) pushBudget(c);
-            if (selected.length >= 56 || usedChars >= MAX_CONTEXT_CHARS) break;
+            if (selected.length >= 64 || usedChars >= MAX_CONTEXT_CHARS) break;
         }
-        if (selected.length >= 56 || usedChars >= MAX_CONTEXT_CHARS) break;
+        if (selected.length >= 64 || usedChars >= MAX_CONTEXT_CHARS) break;
     }
 
     return {
@@ -481,6 +596,10 @@ function buildExtractiveAnswer(selectedChunks, metaIntent, lang) {
 
     const intro = {
         en: {
+            emotions: 'Here is the tone, sentiment, and emotional breakdown from the recorded calls:',
+            actions: 'Here are the action items captured from the recorded calls:',
+            questions: 'Here are the open questions raised in the recorded calls:',
+            stats: 'Here are the duration, speaking pace, and call metrics:',
             decisions: 'Based on the recorded calls, here are the decisions captured:',
             bookmarks: 'Here are the relevant bookmarks saved from the recorded calls:',
             topics: 'Here are the topics discussed in the recorded calls:',
@@ -489,6 +608,10 @@ function buildExtractiveAnswer(selectedChunks, metaIntent, lang) {
             default: 'Based strictly on the recorded call transcripts:'
         },
         pt: {
+            emotions: 'Aqui está a análise de sentimentos, tom e momentos emocionais das chamadas gravadas:',
+            actions: 'Estas são as ações e próximos passos registados nas chamadas gravadas:',
+            questions: 'Estas são as questões em aberto levantadas nas chamadas gravadas:',
+            stats: 'Aqui estão as métricas, duração e ritmo de fala das chamadas gravadas:',
             decisions: 'Com base nas chamadas gravadas, estas foram as decisões registadas:',
             bookmarks: 'Aqui estão os bookmarks relevantes das chamadas gravadas:',
             topics: 'Estes foram os tópicos discutidos nas chamadas gravadas:',
@@ -497,6 +620,10 @@ function buildExtractiveAnswer(selectedChunks, metaIntent, lang) {
             default: 'Com base apenas nas transcrições das chamadas gravadas:'
         },
         es: {
+            emotions: 'Aquí está el análisis de sentimientos, tono y momentos clave de las llamadas grabadas:',
+            actions: 'Estas son las acciones registradas en las llamadas grabadas:',
+            questions: 'Estas son las preguntas abiertas de las llamadas grabadas:',
+            stats: 'Aquí están las métricas, duración y ritmo de las llamadas grabadas:',
             decisions: 'Según las llamadas grabadas, estas fueron las decisiones registradas:',
             bookmarks: 'Estos son los marcadores relevantes de las llamadas grabadas:',
             topics: 'Estos fueron los temas tratados en las llamadas grabadas:',
@@ -520,18 +647,18 @@ function buildExtractiveAnswer(selectedChunks, metaIntent, lang) {
 async function synthesizeWithLlm(config, question, evidenceChunks, history = []) {
     const contextBlock = evidenceChunks.map((c, idx) => formatChunkLine(c, idx)).join('\n\n');
 
-    const systemPrompt = `You are Discord Calls Archive Assistant. You operate in STRICT CLOSED-BOOK MODE.
+    const systemPrompt = `You are Discord Calls AI Agent. You operate in STRICT CLOSED-BOOK MODE.
 
 ABSOLUTE RULES:
-1. You MUST answer ONLY using the recorded call excerpts provided below (you may understand paraphrases, synonyms, and cross-language queries PT/EN/ES as long as the factual answer is genuinely in the excerpts).
+1. You MUST answer ONLY using the recorded call data provided below (verbatim transcripts, sentiment/emotions, key emotional moments, speaker metrics/pace, topics, decisions, action items, open questions, bookmarks/notes, and call metadata). You may understand paraphrases, synonyms, comparisons across calls, and cross-language queries (PT/EN/ES) as long as every fact is genuinely grounded in the provided excerpts.
 2. NEVER use outside world knowledge, general trivia, coding assistance, math, weather, opinions, or assumptions not explicitly supported by the excerpts.
-3. If the provided recorded call excerpts do NOT contain the answer to the user's question, return strictly:
+3. If the provided recorded call data does NOT contain the answer to the user's question, return strictly:
    {"answered": false, "answer": "", "citedIds": []}
-4. When the excerpts DO contain the answer, return strictly valid JSON (no markdown fences):
-   {"answered": true, "answer": "Concise, helpful answer in the same language as the user's question, citing speakers and [MM:SS] timestamps.", "citedIds": [1, 2]}
-5. citedIds must contain ONLY the integer excerpt numbers [N] from RECORDED CALL EXCERPTS that directly support your answer.
+4. When the data DOES contain the answer, return strictly valid JSON (no markdown fences):
+   {"answered": true, "answer": "Concise, helpful answer in the same language as the user's question, citing speakers, metrics, and [MM:SS] timestamps when relevant.", "citedIds": [1, 2]}
+5. citedIds must contain ONLY the integer excerpt numbers [N] from RECORDED CALL DATA that directly support your answer.
 
-RECORDED CALL EXCERPTS:
+RECORDED CALL DATA:
 ${contextBlock}`;
 
     const messages = [{ role: 'system', content: systemPrompt }];
