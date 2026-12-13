@@ -519,6 +519,7 @@
           </div>
           <div class="item-title" style="font-size:15px;flex-shrink:0">${esc(node.label)}</div>
           ${node.meta ? `<div class="muted mono" style="font-size:12px;flex-shrink:0">${esc(node.meta)}</div>` : ''}
+          ${Array.isArray(node.aliases) && node.aliases.length > 0 ? `<div class="tag-row" style="flex-shrink:0">${node.aliases.map(al => `<span class="tag" title="Merged topic alias">≈ ${esc(al)}</span>`).join('')}</div>` : ''}
           ${node.summary ? `<p class="body-muted" style="margin-top:0;flex-shrink:0">${esc(node.summary)}</p>` : ''}
           ${node.recordingId ? `
             <button type="button" class="btn btn-primary btn-sm" style="flex-shrink:0" data-kg-open="${esc(node.recordingId)}" data-kg-seek="${node.timestampSec || 0}">
@@ -1180,6 +1181,7 @@
           </div>
         </form>
       `;
+      translateTree(dialog);
 
       let settled = false;
       const close = (result) => {
@@ -1231,6 +1233,259 @@
     });
   }
 
+  // ---- Dashboard UI i18n (EN / PT) ----
+  const PT_KEYS = {
+    'common.rename': 'Renomear',
+    'common.delete': 'Apagar',
+    'common.save': 'Guardar',
+    'common.cancel': 'Cancelar',
+    'common.confirm': 'Confirmar',
+    'live.open': 'Aberto',
+    'live.locked': 'Bloqueado',
+    'live.hidden': 'Oculto',
+    'live.lock': 'Bloquear',
+    'live.unlock': 'Desbloquear',
+    'live.hide': 'Ocultar',
+    'live.visible': 'Visível',
+    'live.limit': 'Limite',
+    'editor.addRange': 'Adicionar intervalo',
+    'editor.suggestClips': 'Sugerir clips'
+  };
+
+  const PT_PHRASES = {
+    // Sidebar & Shell
+    'Control Panel': 'Painel de controlo',
+    'Workspace': 'Servidor',
+    'Intelligence': 'Inteligência',
+    'Operations': 'Operações',
+    'Overview': 'Visão geral',
+    'Recordings': 'Gravações',
+    'Ask calls': 'Perguntar às calls',
+    'Knowledge': 'Conhecimento',
+    'Bookmarks': 'Marcadores',
+    'Live voice': 'Voz ao vivo',
+    'Live': 'Ao vivo',
+    'Audit logs': 'Registos',
+    'Settings': 'Definições',
+    'Connecting…': 'A ligar…',
+    'Theme': 'Tema',
+    'Language': 'Idioma',
+    'Icon sounds': 'Sons dos ícones',
+    'Search': 'Pesquisar',
+    'Sign out': 'Terminar sessão',
+    'Dynamic voice channels & AI call intelligence': 'Canais de voz dinâmicos e inteligência de chamadas com IA',
+    'Navigate': 'Navegar',
+    'Open': 'Abrir',
+    'Close': 'Fechar',
+    'Type a command, search recordings, or ask calls…': 'Escreve um comando, pesquisa gravações ou pergunta às calls…',
+
+    // Overview
+    'Voice analytics, recordings & call intelligence': 'Analítica de voz, gravações e inteligência de chamadas',
+    'Knowledge graph': 'Conhecimento',
+    'Recent recordings': 'Gravações recentes',
+    'Top speakers': 'Principais speakers',
+    'Activity trend': 'Tendência de atividade',
+    'Sentiment trend': 'Tendência de sentimento',
+    'Total recordings': 'Total de gravações',
+    'Recorded hours': 'Horas gravadas',
+    'Avg sentiment': 'Sentimento médio',
+    'Active channels': 'Canais ativos',
+    'View all': 'Ver tudo',
+    'Calls': 'Chamadas',
+    'Minutes': 'Minutos',
+    'Offices': 'Salas',
+    'Skeletons': 'Skeletons',
+
+    // Recordings & Detail
+    'Searchable archive of recorded calls, transcripts, bookmarks, and clip exports': 'Arquivo pesquisável de chamadas gravadas, transcrições, marcadores e exportação de clips',
+    'Search recordings or transcript keywords…': 'Pesquisar gravações ou palavras na transcrição…',
+    'Speakers': 'Participantes',
+    'Mode': 'Modo',
+    'Tone': 'Tom',
+    'All dates': 'Todas as datas',
+    'Last 24 hours': 'Últimas 24 horas',
+    'Last 7 days': 'Últimos 7 dias',
+    'Last 30 days': 'Últimos 30 dias',
+    'Clear filters': 'Limpar filtros',
+    'Back to recordings': 'Voltar às gravações',
+    'Export HTML': 'Exportar HTML',
+    'Export Markdown': 'Exportar Markdown',
+    'Delete': 'Apagar',
+    'Intelligence report': 'Relatório inteligente',
+    'Call knowledge graph': 'Grafo de conhecimento',
+    'Recording editor & clip export': 'Editor e exportação de clips',
+    'Duration': 'Duração',
+    'Participants': 'Participantes',
+    'Words spoken': 'Palavras faladas',
+    'Sentiment': 'Sentimento',
+    'Speaker timeline': 'Linha temporal de speakers',
+    'Drag timeline or click transcript to seek': 'Arrasta a linha temporal ou clica na transcrição para avançar',
+    'Play': 'Reproduzir',
+    'Pause': 'Pausar',
+    'Load MP3': 'Carregar MP3',
+    'Speaker insights': 'Insights por speaker',
+    'Topics': 'Tópicos',
+    'Decisions': 'Decisões',
+    'Action items': 'Ações a tomar',
+    'Open questions': 'Questões em aberto',
+    'Emotions & tone': 'Emoções e tom',
+    'Transcript': 'Transcrição',
+    'Recording editor — export excerpts': 'Editor de gravação — exportar excertos',
+    'Add range': 'Adicionar intervalo',
+    'Suggest clips': 'Sugerir clips',
+    'Export title': 'Título da exportação',
+    'Export format': 'Formato de exportação',
+    'Quick select from topics & bookmarks': 'Seleção rápida de tópicos e marcadores',
+    'Include transcript lines': 'Incluir linhas da transcrição',
+    'Include bookmarks & notes': 'Incluir marcadores e notas',
+    'Include AI overview': 'Incluir resumo de IA',
+    'Excerpt preview': 'Pré-visualização do excerto',
+    'Multi-range MP3 clips are concatenated seamlessly via FFmpeg.': 'Clips MP3 multi-intervalo são concatenados automaticamente via FFmpeg.',
+    'Export selected excerpt': 'Exportar excerto selecionado',
+
+    // Ask calls
+    'Multi-session AI chat strictly grounded in recorded call audio transcripts, bookmarks, and decisions — refuses anything outside the recordings': 'Chat de IA multi-sessão estritamente baseado nas transcrições, marcadores e decisões das chamadas gravadas — recusa tudo fora das gravações',
+    'Recorded audio only': 'Apenas áudio gravado',
+    'Sessions': 'Sessões',
+    'New chat': 'Novo chat',
+    'Scope:': 'Âmbito:',
+    'Ask your recorded calls': 'Pergunta às tuas calls gravadas',
+    'Ask': 'Perguntar',
+    'Ask something discussed, decided, or bookmarked in the recorded calls…': 'Pergunta algo discutido, decidido ou marcado nas chamadas gravadas…',
+    'No chat sessions yet.': 'Ainda sem sessões de chat.',
+    'Ask a question to start one.': 'Faz uma pergunta para começar.',
+
+    // Knowledge Graph
+    'Cross-call knowledge': 'Conhecimento entre chamadas',
+    'Interactive map of calls, speakers, topics, decisions, and bookmarks': 'Mapa interativo de chamadas, participantes, tópicos, decisões e marcadores',
+    'Center': 'Centrar',
+    'Connected entities': 'Entidades ligadas',
+    'Open call report': 'Abrir relatório da call',
+    'Select a node to inspect': 'Seleciona um nó para inspecionar',
+    'No links': 'Sem ligações',
+
+    // Bookmarks
+    'Bookmarks & notes': 'Marcadores e notas',
+    'Saved call timestamps, pinned highlights, and notes across recordings': 'Timestamps guardados, destaques fixados e notas de todas as gravações',
+    'All': 'Todos',
+    'Pinned': 'Fixados',
+    'All calls': 'Todas as calls',
+    'Search bookmarks or notes…': 'Pesquisar marcadores ou notas…',
+    'Add bookmark': 'Adicionar marcador',
+
+    // Live Voice
+    'Live voice & fleet orchestration': 'Voz ao vivo e orquestração de frota',
+    'Live voice & multi-bot fleet': 'Voz ao vivo e frota multi-bot',
+    'Live recording & fleet': 'Gravação ao vivo e frota',
+    'Recordings & Fleet': 'Gravações e frota',
+    'Personal Offices': 'Salas pessoais',
+    'Personal offices': 'Salas pessoais',
+    'Active personal offices': 'Salas pessoais ativas',
+    'Skeleton Rooms': 'Canais Skeleton',
+    'Skeleton channels': 'Canais Skeleton',
+    'Active skeleton rooms': 'Canais Skeleton ativos',
+    'Live multi-bot recordings': 'Gravações multi-bot ao vivo',
+    'Lock': 'Bloquear',
+    'Unlock': 'Desbloquear',
+    'Hide': 'Ocultar',
+    'Visible': 'Visível',
+    'Rename': 'Renomear',
+    'Limit': 'Limite',
+    'Locked': 'Bloqueado',
+    'Hidden': 'Oculto',
+    'Resume': 'Retomar',
+    'Stop': 'Parar',
+    'Mark': 'Marcar',
+    'Start recording': 'Iniciar gravação',
+    'No active personal offices right now': 'Sem salas pessoais ativas neste momento',
+
+    // Audit logs
+    'Audit logs & rate limits': 'Registos de auditoria e limites',
+    'Real-time voice audit trail, rate-limit pressure, and temporary blacklists': 'Histórico de auditoria em tempo real, pressão de limites e listas negras temporárias',
+    'Rate limits': 'Limites de taxa',
+    'Active blacklist': 'Lista negra ativa',
+    'No users currently blacklisted': 'Nenhum utilizador na lista negra',
+    'Unban': 'Desbanir',
+    'Channels': 'Canais',
+    'All categories': 'Todas as categorias',
+
+    // Settings
+    'Server settings': 'Definições do servidor',
+    'Save settings': 'Guardar definições',
+    'General': 'Geral',
+    'Storage': 'Armazenamento',
+    'Automation': 'Automação',
+    'API keys': 'Chaves API',
+    'Cancel': 'Cancelar',
+    'Confirm': 'Confirmar',
+    'Save': 'Guardar',
+    'Try again': 'Tentar novamente'
+  };
+
+  function getLang() {
+    return localStorage.getItem('dc_ui_lang') === 'pt' ? 'pt' : 'en';
+  }
+
+  function setLang(lang) {
+    const next = lang === 'pt' ? 'pt' : 'en';
+    localStorage.setItem('dc_ui_lang', next);
+    document.documentElement.lang = next;
+    return next;
+  }
+
+  function t(key, fallback = '') {
+    if (getLang() === 'pt') {
+      if (PT_KEYS[key]) return PT_KEYS[key];
+      if (fallback && PT_PHRASES[fallback]) return PT_PHRASES[fallback];
+    }
+    return fallback || key;
+  }
+
+  function lookupPtPhrase(trimmed) {
+    if (PT_PHRASES[trimmed]) return PT_PHRASES[trimmed];
+    // Handle dynamic counters like "Personal Offices (1)" or "All (17)"
+    const m = trimmed.match(/^(.+?)\s*(\(\d+\))$/);
+    if (m && PT_PHRASES[m[1]]) return `${PT_PHRASES[m[1]]} ${m[2]}`;
+    return null;
+  }
+
+  function translateTree(root = document.body) {
+    if (!root) return;
+    const isPt = getLang() === 'pt';
+
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (!parent || parent.tagName === 'SCRIPT' || parent.tagName === 'STYLE' || parent.tagName === 'PRE' || parent.tagName === 'CODE') continue;
+      if (node._dcOrigText === undefined) {
+        const raw = node.nodeValue || '';
+        const trimmed = raw.trim();
+        if (trimmed && lookupPtPhrase(trimmed)) {
+          node._dcOrigText = raw;
+        } else {
+          continue;
+        }
+      }
+      const orig = node._dcOrigText;
+      const trimmed = orig.trim();
+      const target = isPt ? (lookupPtPhrase(trimmed) || trimmed) : trimmed;
+      const nextVal = orig.replace(trimmed, target);
+      if (node.nodeValue !== nextVal) node.nodeValue = nextVal;
+    }
+
+    root.querySelectorAll('input[placeholder], textarea[placeholder]').forEach(el => {
+      if (el.dataset.dcOrigPh === undefined) {
+        const ph = el.getAttribute('placeholder') || '';
+        if (PT_PHRASES[ph]) el.dataset.dcOrigPh = ph;
+        else return;
+      }
+      const origPh = el.dataset.dcOrigPh;
+      const nextPh = isPt ? (PT_PHRASES[origPh] || origPh) : origPh;
+      if (el.getAttribute('placeholder') !== nextPh) el.setAttribute('placeholder', nextPh);
+    });
+  }
+
   async function promptModal({ title, description = '', iconName = 'edit', label = '', placeholder = '', defaultValue = '', type = 'text', min, max, hint = '', required = true, confirmText = 'Save' }) {
     const res = await openModal({
       title,
@@ -1271,6 +1526,10 @@
     confirmModal,
     syncNavSlider,
     isSoundEnabled,
-    setSoundEnabled
+    setSoundEnabled,
+    getLang,
+    setLang,
+    t,
+    translateTree
   };
 })();

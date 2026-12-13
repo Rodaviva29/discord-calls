@@ -90,7 +90,8 @@ async function embedTexts(texts, { inputType = 'document', config = null, timeou
 }
 
 /**
- * Call Voyage AI Reranker (/v1/rerank) to reorder candidate excerpts by deep semantic relevance.
+ * Call any configured reranker (Voyage AI, Cohere, Jina AI, or Custom /rerank endpoint)
+ * to reorder candidate excerpts by deep semantic relevance.
  * Returns array of { index, score } sorted by score desc, or null if unavailable.
  */
 async function rerankDocuments(query, documents, { topK = 24, config = null, timeoutMs = 15000 } = {}) {
@@ -98,20 +99,26 @@ async function rerankDocuments(query, documents, { topK = 24, config = null, tim
     if (!cfg || !query || !Array.isArray(documents) || documents.length === 0) return null;
 
     const cleanDocs = documents.map(d => String(d || '').trim().slice(0, 2000) || ' ');
-    const headers = {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${cfg.apiKey}`
-    };
+    const headers = { 'Content-Type': 'application/json' };
+    if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
 
-    const res = await fetch(`${cfg.baseUrl}/rerank`, {
+    const endpoint = cfg.endpoint || '/rerank';
+    const url = cfg.baseUrl.endsWith('/rerank') ? cfg.baseUrl : `${cfg.baseUrl}${endpoint}`;
+    const body = {
+        model: cfg.model,
+        query: String(query).trim().slice(0, 1000),
+        documents: cleanDocs
+    };
+    if (cfg.provider === 'cohere' || cfg.provider === 'jina') {
+        body.top_n = Math.min(topK, cleanDocs.length);
+    } else {
+        body.top_k = Math.min(topK, cleanDocs.length);
+    }
+
+    const res = await fetch(url, {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-            model: cfg.model,
-            query: String(query).trim().slice(0, 1000),
-            documents: cleanDocs,
-            top_k: Math.min(topK, cleanDocs.length)
-        }),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(timeoutMs)
     });
 
@@ -121,11 +128,16 @@ async function rerankDocuments(query, documents, { topK = 24, config = null, tim
     }
 
     const payload = await res.json();
-    const rows = Array.isArray(payload?.data) ? payload.data : [];
+    const rows = Array.isArray(payload?.data)
+        ? payload.data
+        : Array.isArray(payload?.results)
+            ? payload.results
+            : [];
     return rows
         .filter(r => Number.isInteger(r?.index))
-        .map(r => ({ index: r.index, score: Number(r.relevance_score) || 0 }))
-        .sort((a, b) => b.score - a.score);
+        .map(r => ({ index: r.index, score: Number(r.relevance_score ?? r.score) || 0 }))
+        .sort((a, b) => b.score - a.score)
+        .slice(0, topK);
 }
 
 /**

@@ -174,46 +174,87 @@ const EMBEDDING_PRESETS = {
         baseUrl: 'https://api.voyageai.com/v1',
         apiKeyEnv: 'VOYAGE_API_KEY',
         defaultEmbeddingModel: 'voyage-3.5-lite',
-        defaultRerankModel: 'rerank-2-lite',
-        supportsInputType: true,
-        supportsRerank: true
+        inputTypeMode: 'voyage'
     },
     openai: {
         name: 'OpenAI',
         baseUrl: 'https://api.openai.com/v1',
         apiKeyEnv: 'OPENAI_API_KEY',
         defaultEmbeddingModel: 'text-embedding-3-small',
-        supportsInputType: false,
-        supportsRerank: false
+        inputTypeMode: null
     },
     gemini: {
         name: 'Google Gemini',
         baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
         apiKeyEnv: 'GEMINI_API_KEY',
         defaultEmbeddingModel: 'gemini-embedding-001',
-        supportsInputType: false,
-        supportsRerank: false
+        inputTypeMode: null
+    },
+    cohere: {
+        name: 'Cohere',
+        baseUrl: 'https://api.cohere.com/compatibility/v1',
+        apiKeyEnv: 'COHERE_API_KEY',
+        defaultEmbeddingModel: 'embed-multilingual-v3.0',
+        inputTypeMode: null
+    },
+    jina: {
+        name: 'Jina AI',
+        baseUrl: 'https://api.jina.ai/v1',
+        apiKeyEnv: 'JINA_API_KEY',
+        defaultEmbeddingModel: 'jina-embeddings-v3',
+        inputTypeMode: null
     },
     ollama: {
         name: 'Ollama',
         baseUrl: 'http://localhost:11434/v1',
         apiKeyEnv: null,
         defaultEmbeddingModel: 'nomic-embed-text',
-        supportsInputType: false,
-        supportsRerank: false
+        inputTypeMode: null
     },
     custom: {
         name: 'Custom Embeddings',
         baseUrl: '',
         apiKeyEnv: 'EMBEDDING_API_KEY',
         defaultEmbeddingModel: 'text-embedding-3-small',
-        supportsInputType: false,
-        supportsRerank: false
+        inputTypeMode: null
+    }
+};
+
+const RERANK_PRESETS = {
+    voyage: {
+        name: 'Voyage AI',
+        baseUrl: 'https://api.voyageai.com/v1',
+        endpoint: '/rerank',
+        apiKeyEnv: 'VOYAGE_API_KEY',
+        defaultRerankModel: 'rerank-2-lite'
+    },
+    cohere: {
+        name: 'Cohere',
+        baseUrl: 'https://api.cohere.com/v2',
+        endpoint: '/rerank',
+        apiKeyEnv: 'COHERE_API_KEY',
+        defaultRerankModel: 'rerank-v3.5'
+    },
+    jina: {
+        name: 'Jina AI',
+        baseUrl: 'https://api.jina.ai/v1',
+        endpoint: '/rerank',
+        apiKeyEnv: 'JINA_API_KEY',
+        defaultRerankModel: 'jina-reranker-v2-base-multilingual'
+    },
+    custom: {
+        name: 'Custom Reranker',
+        baseUrl: '',
+        endpoint: '/rerank',
+        apiKeyEnv: 'RERANK_API_KEY',
+        defaultRerankModel: 'rerank-2-lite'
     }
 };
 
 function detectDefaultEmbeddingProvider() {
     if (process.env.VOYAGE_API_KEY) return 'voyage';
+    if (process.env.COHERE_API_KEY) return 'cohere';
+    if (process.env.JINA_API_KEY) return 'jina';
     if (process.env.OPENAI_API_KEY) return 'openai';
     if (process.env.GEMINI_API_KEY) return 'gemini';
     if (process.env.OLLAMA_EMBEDDING_MODEL && process.env.OLLAMA_BASE_URL) return 'ollama';
@@ -221,9 +262,17 @@ function detectDefaultEmbeddingProvider() {
     return null;
 }
 
+function detectDefaultRerankProvider() {
+    if (process.env.VOYAGE_API_KEY) return 'voyage';
+    if (process.env.COHERE_API_KEY) return 'cohere';
+    if (process.env.JINA_API_KEY) return 'jina';
+    if (process.env.RERANK_BASE_URL) return 'custom';
+    return null;
+}
+
 /**
- * Resolve configuration for semantic vector embeddings (used by Ask calls RAG).
- * Priority: EMBEDDING_PROVIDER > auto-detected (Voyage AI > OpenAI > Gemini > Ollama > Custom).
+ * Resolve configuration for semantic vector embeddings (used by Ask calls RAG & Knowledge Graph).
+ * Priority: EMBEDDING_PROVIDER > auto-detected (Voyage > Cohere > Jina > OpenAI > Gemini > Ollama > Custom).
  */
 function getEmbeddingConfig() {
     if (String(process.env.EMBEDDINGS_ENABLED || '').toLowerCase() === 'false') return null;
@@ -267,27 +316,59 @@ function getEmbeddingConfig() {
         baseUrl,
         apiKey,
         model,
-        supportsInputType: Boolean(preset.supportsInputType)
+        supportsInputType: preset.inputTypeMode === 'voyage'
     };
 }
 
 /**
- * Resolve configuration for semantic reranking (Voyage AI /v1/rerank).
- * Automatically enabled whenever VOYAGE_API_KEY is set unless VOYAGE_RERANK_ENABLED=false.
+ * Resolve configuration for semantic reranking (provider-agnostic: Voyage AI, Cohere, Jina AI, or Custom).
+ * Priority: RERANK_PROVIDER > auto-detected (Voyage > Cohere > Jina > Custom).
  */
 function getRerankConfig() {
-    if (String(process.env.VOYAGE_RERANK_ENABLED || '').toLowerCase() === 'false') return null;
-    const apiKey = (process.env.VOYAGE_API_KEY || '').trim();
-    if (!apiKey) return null;
+    if (
+        String(process.env.RERANK_ENABLED || '').toLowerCase() === 'false' ||
+        String(process.env.VOYAGE_RERANK_ENABLED || '').toLowerCase() === 'false'
+    ) {
+        return null;
+    }
 
-    const preset = EMBEDDING_PRESETS.voyage;
-    const baseUrl = (process.env.VOYAGE_BASE_URL || preset.baseUrl).replace(/\/+$/, '');
-    const model = (process.env.VOYAGE_RERANK_MODEL || preset.defaultRerankModel).trim();
+    const rawProvider = (
+        process.env.RERANK_PROVIDER ||
+        detectDefaultRerankProvider() ||
+        ''
+    ).toLowerCase().trim();
+
+    if (!rawProvider) return null;
+
+    const preset = RERANK_PRESETS[rawProvider] || RERANK_PRESETS.custom;
+    const apiKey = (
+        process.env.RERANK_API_KEY ||
+        (preset.apiKeyEnv ? process.env[preset.apiKeyEnv] : null) ||
+        (rawProvider === 'custom' ? process.env.AI_API_KEY : null) ||
+        ''
+    ).trim();
+
+    if (!apiKey && rawProvider !== 'custom') return null;
+
+    const baseUrl = (
+        process.env.RERANK_BASE_URL ||
+        (rawProvider === 'voyage' ? process.env.VOYAGE_BASE_URL : null) ||
+        preset.baseUrl
+    ).replace(/\/+$/, '');
+
+    if (!baseUrl) return null;
+
+    const model = (
+        process.env.RERANK_MODEL ||
+        (rawProvider === 'voyage' ? process.env.VOYAGE_RERANK_MODEL : null) ||
+        preset.defaultRerankModel
+    ).trim();
 
     return {
-        provider: 'voyage',
+        provider: rawProvider,
         displayName: preset.name,
         baseUrl,
+        endpoint: preset.endpoint || '/rerank',
         apiKey,
         model
     };
@@ -305,14 +386,20 @@ function isEmbeddingEnabled() {
     return getEmbeddingConfig() !== null;
 }
 
+function isRerankEnabled() {
+    return getRerankConfig() !== null;
+}
+
 module.exports = {
     PROVIDER_PRESETS,
     EMBEDDING_PRESETS,
+    RERANK_PRESETS,
     getTranscriptionConfig,
     getSummaryConfig,
     getEmbeddingConfig,
     getRerankConfig,
     isTranscriptionEnabled,
     isSummaryEnabled,
-    isEmbeddingEnabled
+    isEmbeddingEnabled,
+    isRerankEnabled
 };

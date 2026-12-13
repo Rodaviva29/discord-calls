@@ -2018,12 +2018,13 @@
 
           <div class="row-gap">
             ${editorState.ranges.map((r, i) => `
-              <div class="editor-range-chip ${i === editorState.activeIdx ? 'active' : ''}" data-select-range="${i}" style="cursor:pointer">
-                <span class="mono" data-chip-label="${i}">Clip ${i + 1}: ${fmtSec(r.start)} – ${fmtSec(r.end)}</span>
+              <div class="editor-range-chip ${i === editorState.activeIdx ? 'active' : ''}" data-select-range="${i}" style="cursor:pointer" ${r.reason ? `title="${esc(r.reason)}"` : ''}>
+                <span class="mono" data-chip-label="${i}">Clip ${i + 1}: ${fmtSec(r.start)} – ${fmtSec(r.end)}${r.label ? ` · ${esc(r.label.length > 26 ? `${r.label.slice(0, 24)}…` : r.label)}` : ''}</span>
                 ${editorState.ranges.length > 1 ? `<button type="button" class="btn btn-secondary btn-sm" style="height:22px;padding:0 6px" data-remove-range="${i}">${UI.icon('x', { size: 12 })}</button>` : ''}
               </div>
             `).join('')}
-            <button type="button" class="btn btn-secondary btn-sm" id="addRangeBtn">${UI.icon('plus', { size: 16 })}<span>Add range</span></button>
+            <button type="button" class="btn btn-secondary btn-sm" id="addRangeBtn">${UI.icon('plus', { size: 16 })}<span>${UI.t('editor.addRange', 'Add range')}</span></button>
+            <button type="button" class="btn btn-secondary btn-sm" id="suggestClipsBtn" title="Automatically detect the best highlight moments using AI or decisions/bookmarks">${UI.icon('lightbulb', { size: 16 })}<span>${UI.t('editor.suggestClips', 'Suggest clips')}</span></button>
           </div>
 
           <div class="form-grid">
@@ -2079,6 +2080,7 @@
       `;
 
       UI.enhanceSelects(host);
+      UI.translateTree(host);
 
       const tl = $('editorTimeline');
       const canvas = $('edWaveCanvas');
@@ -2298,6 +2300,34 @@
         editorState.activeIdx = editorState.ranges.length - 1;
         renderEditor();
       };
+
+      const suggestBtn = $('suggestClipsBtn');
+      if (suggestBtn) {
+        suggestBtn.onclick = async () => {
+          suggestBtn.disabled = true;
+          try {
+            const data = await api(`/api/recordings/${encodeURIComponent(rec.id)}/suggest-clips`, { method: 'POST', body: {} });
+            const clips = Array.isArray(data?.clips) ? data.clips : [];
+            if (clips.length === 0) {
+              showToast('No highlight clips could be suggested for this call', { type: 'info' });
+              return;
+            }
+            editorState.ranges = clips.map(c => ({
+              start: Math.max(0, Math.min(dur - 1, Math.floor(Number(c.startSec) || 0))),
+              end: Math.min(dur, Math.max(2, Math.ceil(Number(c.endSec) || 10))),
+              label: c.label || '',
+              reason: c.reason || ''
+            }));
+            editorState.activeIdx = 0;
+            renderEditor();
+            showToast(`Loaded ${clips.length} suggested clip(s) · ${data.provider || 'Highlights'}`, { type: 'success' });
+          } catch (err) {
+            showToast(err.message || 'Failed to suggest clips', { type: 'error' });
+          } finally {
+            suggestBtn.disabled = false;
+          }
+        };
+      }
 
       host.querySelectorAll('[data-select-range]').forEach(chip => {
         chip.onclick = (e) => {
@@ -2525,15 +2555,17 @@
                 <div class="page-sub">Owner: ${esc(o.ownerName)} · ${o.memberCount}${o.userLimit > 0 ? `/${o.userLimit}` : ''} members</div>
               </div>
               <div class="tag-row">
-                <span class="tag">${o.isViewHidden ? 'Hidden' : o.isConnectLocked ? 'Locked' : 'Open'}</span>
+                ${o.isConnectLocked ? `<span class="tag tag-accent">${UI.t('live.locked', 'Locked')}</span>` : ''}
+                ${o.isViewHidden ? `<span class="tag tag-accent">${UI.t('live.hidden', 'Hidden')}</span>` : ''}
+                ${!o.isConnectLocked && !o.isViewHidden ? `<span class="tag">${UI.t('live.open', 'Open')}</span>` : ''}
               </div>
             </div>
             <div class="row-gap" style="margin-top:12px">
-              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="lock">${UI.icon('lock', { size: 15 })}<span>${o.isConnectLocked ? 'Unlock' : 'Lock'}</span></button>
-              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-act="hide">${UI.icon('eye', { size: 15 })}<span>${o.isViewHidden ? 'Unhide' : 'Hide'}</span></button>
-              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-office-name="${esc(o.name)}" data-office-limit="${o.userLimit || 0}" data-act="rename">${UI.icon('edit', { size: 15 })}<span>Rename</span></button>
-              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-office-name="${esc(o.name)}" data-office-limit="${o.userLimit || 0}" data-act="limit">${UI.icon('users', { size: 15 })}<span>Limit</span></button>
-              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-office-name="${esc(o.name)}" data-act="delete">${UI.icon('trash', { size: 15 })}<span>Delete</span></button>
+              <button class="btn btn-secondary btn-sm ${o.isConnectLocked ? 'btn-toggle-active' : ''}" data-office="${esc(o.channelId)}" data-act="lock" aria-pressed="${o.isConnectLocked ? 'true' : 'false'}" ${o.isViewHidden ? 'disabled title="Make visible before locking"' : ''}>${UI.icon('lock', { size: 15 })}<span>${o.isConnectLocked ? UI.t('live.unlock', 'Unlock') : UI.t('live.lock', 'Lock')}</span></button>
+              <button class="btn btn-secondary btn-sm ${o.isViewHidden ? 'btn-toggle-active' : ''}" data-office="${esc(o.channelId)}" data-act="hide" aria-pressed="${o.isViewHidden ? 'true' : 'false'}" ${o.isConnectLocked ? 'disabled title="Unlock before hiding"' : ''}>${UI.icon('eye', { size: 15 })}<span>${o.isViewHidden ? UI.t('live.visible', 'Visible') : UI.t('live.hide', 'Hide')}</span></button>
+              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-office-name="${esc(o.name)}" data-office-limit="${o.userLimit || 0}" data-act="rename">${UI.icon('edit', { size: 15 })}<span>${UI.t('common.rename', 'Rename')}</span></button>
+              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-office-name="${esc(o.name)}" data-office-limit="${o.userLimit || 0}" data-act="limit">${UI.icon('users', { size: 15 })}<span>${UI.t('live.limit', 'Limit')}</span></button>
+              <button class="btn btn-secondary btn-sm" data-office="${esc(o.channelId)}" data-office-name="${esc(o.name)}" data-act="delete">${UI.icon('trash', { size: 15 })}<span>${UI.t('common.delete', 'Delete')}</span></button>
             </div>
           </div>
         `).join('')
@@ -2883,6 +2915,7 @@
     });
 
     // Auto-refresh live bookmarks when recording is active (paused while typing)
+    UI.translateTree($('viewRoot'));
     if (rec.active) {
       livePollTimer = setInterval(() => {
         const activeTag = document.activeElement?.tagName;
@@ -4122,6 +4155,7 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
 
     if (token !== routeRenderToken) return;
     state.hasMountedRoute = true;
+    UI.translateTree(root);
     if (root) {
       root.classList.remove('view-leaving');
       root.classList.remove('view-entering');
@@ -4155,17 +4189,21 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
       btn.onclick = () => applyTheme(btn.dataset.themeChoice, false);
     });
 
-    // Language toggle (PT / EN) with smooth sliding indicator
-    let uiLang = localStorage.getItem('dc_ui_lang') || 'en';
+    // Language toggle (PT / EN) with smooth sliding indicator + real live UI translation
+    let uiLang = UI.getLang();
     const applyLang = (lang, notify = false) => {
-      uiLang = lang === 'pt' ? 'pt' : 'en';
-      localStorage.setItem('dc_ui_lang', uiLang);
-      document.documentElement.lang = uiLang;
+      const nextLang = lang === 'pt' ? 'pt' : 'en';
+      const changed = nextLang !== uiLang;
+      uiLang = UI.setLang(nextLang);
       document.querySelectorAll('[data-lang-choice]').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.langChoice === uiLang);
       });
       syncPopSliders(!notify);
-      if (notify) showToast(uiLang === 'pt' ? 'Idioma definido para Português (PT)' : 'Language set to English (EN)', { type: 'info' });
+      UI.translateTree(document.body);
+      if (notify && changed) {
+        if (state.hasMountedRoute) renderCurrentRoute();
+        showToast(uiLang === 'pt' ? 'Idioma definido para Português (PT)' : 'Language set to English (EN)', { type: 'info' });
+      }
     };
     applyLang(uiLang, false);
     document.querySelectorAll('[data-lang-choice]').forEach(btn => {

@@ -5,7 +5,7 @@ const { spawn } = require('child_process');
 const { ChannelType } = require('discord.js');
 const db = require('../db/database');
 const { getBaseRecordingsDir, sanitizeFolderName } = require('../utils/recordingStorage');
-const { getTranscriptionConfig, getSummaryConfig } = require('../utils/aiProvider');
+const { getTranscriptionConfig, getSummaryConfig, getEmbeddingConfig, getRerankConfig } = require('../utils/aiProvider');
 const { isS3Configured } = require('../utils/s3Upload');
 const { formatTimestamp } = require('../utils/transcriber');
 const { formatAnalysisAsMarkdown } = require('../utils/summarizer');
@@ -13,6 +13,8 @@ const { generateHtmlReport } = require('../utils/reportGenerator');
 const { getOfficeLockState, toggleOfficeLock, renameOffice, setOfficeLimit } = require('../utils/officeHelpers');
 const { SUPPORTED_LOCALES } = require('../utils/i18n');
 const { answerFromRecordings } = require('../utils/callQa');
+const { suggestRecordingClips } = require('../utils/clipSuggester');
+const { clusterKnowledgeGraph } = require('../utils/knowledgeCluster');
 const auth = require('./auth');
 
 function trimAudioWithFfmpeg(inputPath, outputPath, ranges) {
@@ -253,6 +255,8 @@ async function handleApiRequest(req, res, urlObj, client) {
 
         const transCfg = getTranscriptionConfig();
         const sumCfg = getSummaryConfig();
+        const embCfg = getEmbeddingConfig();
+        const rerankCfg = getRerankConfig();
         const dbGuildIds = await db.listGuildIds();
         const visibleGuildCount = allowedGuildIds === null
             ? (client?.guilds?.cache?.size || dbGuildIds.length)
@@ -269,6 +273,8 @@ async function handleApiRequest(req, res, urlObj, client) {
             providers: {
                 transcription: transCfg ? `${transCfg.displayName} (${transCfg.model})` : null,
                 summary: sumCfg ? `${sumCfg.displayName} (${sumCfg.model})` : null,
+                embeddings: embCfg ? `${embCfg.displayName} (${embCfg.model})` : null,
+                rerank: rerankCfg ? `${rerankCfg.displayName} (${rerankCfg.model})` : null,
                 s3: isS3Configured()
             }
         });
@@ -361,10 +367,11 @@ async function handleApiRequest(req, res, urlObj, client) {
         if (requestedGuildId && !auth.canAccessGuild(allowedGuildIds, requestedGuildId)) {
             return sendJson(res, 403, { error: 'Forbidden: you do not manage this server' });
         }
-        const graph = await db.getKnowledgeGraph({
+        const rawGraph = await db.getKnowledgeGraph({
             guildIds: allowedGuildIds,
             guildId: requestedGuildId
         });
+        const graph = await clusterKnowledgeGraph(rawGraph);
         return sendJson(res, 200, graph);
     }
 
@@ -801,6 +808,11 @@ async function handleApiRequest(req, res, urlObj, client) {
                 return res.end();
             }
             return sendJson(res, 404, { error: 'Audio file not available' });
+        }
+
+        if (sub === 'suggest-clips' && method === 'POST') {
+            const suggestion = await suggestRecordingClips(rec);
+            return sendJson(res, 200, suggestion);
         }
 
         if (sub === 'export' && method === 'GET') {

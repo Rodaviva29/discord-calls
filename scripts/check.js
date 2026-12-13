@@ -1037,6 +1037,53 @@ async function runDbAndWebTests() {
             { role: 'assistant', content: 'Sofia approved Cloudflare R2.' }
         ]);
         assert(followUpQ.includes('Cloudflare R2'), 'Expected follow-up query to inherit recent topic context');
+
+        // Verify open rerank/embedding providers (Cohere, Jina, Custom) beyond Voyage AI
+        const prevCohere = process.env.COHERE_API_KEY;
+        const prevRerankProv = process.env.RERANK_PROVIDER;
+        try {
+            delete process.env.VOYAGE_API_KEY;
+            delete process.env.EMBEDDING_PROVIDER;
+            delete process.env.RERANK_PROVIDER;
+            process.env.COHERE_API_KEY = 'cohere-test-key';
+            const cohereEmb = aiProvider.getEmbeddingConfig();
+            const cohereRr = aiProvider.getRerankConfig();
+            assert.strictEqual(cohereEmb.provider, 'cohere');
+            assert.strictEqual(cohereRr.provider, 'cohere');
+            assert.strictEqual(cohereRr.model, 'rerank-v3.5');
+        } finally {
+            if (prevCohere === undefined) delete process.env.COHERE_API_KEY;
+            else process.env.COHERE_API_KEY = prevCohere;
+            if (prevRerankProv === undefined) delete process.env.RERANK_PROVIDER;
+            else process.env.RERANK_PROVIDER = prevRerankProv;
+        }
+
+        // Verify Recording Editor auto-clip suggestion endpoint & Knowledge Graph topic clustering
+        const clipSugRes = await fetch(`${base}/api/recordings/rec_ci_1/suggest-clips`, {
+            method: 'POST',
+            headers: { ...authHeaders, 'Content-Type': 'application/json' },
+            body: '{}'
+        });
+        assert.strictEqual(clipSugRes.status, 200);
+        const clipSug = await clipSugRes.json();
+        assert(Array.isArray(clipSug.clips) && clipSug.clips.length >= 1, 'Expected at least 1 suggested clip');
+
+        const { clusterKnowledgeGraph } = require('../src/utils/knowledgeCluster');
+        const clustered = await clusterKnowledgeGraph({
+            nodes: [
+                { id: 'call:1', type: 'call', label: 'Call 1', calls: [{ id: '1' }] },
+                { id: 'call:2', type: 'call', label: 'Call 2', calls: [{ id: '2' }] },
+                { id: 'topic:postgres schema', type: 'topic', label: 'Postgres Schema', weight: 2, calls: [{ id: '1' }] },
+                { id: 'topic:postgresql schema design', type: 'topic', label: 'PostgreSQL Schema Design', weight: 2, calls: [{ id: '2' }] }
+            ],
+            edges: [
+                { source: 'call:1', target: 'topic:postgres schema', relation: 'discussed' },
+                { source: 'call:2', target: 'topic:postgresql schema design', relation: 'discussed' }
+            ],
+            stats: { calls: 2, topics: 2 }
+        });
+        assert.strictEqual(clustered.stats.topics, 1, 'Expected near-duplicate topics to merge cleanly');
+        assert.strictEqual(clustered.stats.mergedTopics, 1);
     } finally {
         server.closeAllConnections?.();
         await new Promise(resolve => server.close(resolve));

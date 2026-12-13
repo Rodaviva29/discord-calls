@@ -2913,3 +2913,17 @@ jigg-icon {
   border: 1px solid var(--hairline);
   border-radius: 8px;
 }
+.btn-toggle-active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--text-primary);
+}
+.btn-toggle-active:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.tag-accent {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--text-primary);
+}
