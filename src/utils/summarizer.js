@@ -253,7 +253,8 @@ async function generateCallAnalysis(
             ],
             temperature: 0.25,
             max_tokens: 3000
-        })
+        }),
+        signal: AbortSignal.timeout(45000)
     });
 
     if (!response.ok) {

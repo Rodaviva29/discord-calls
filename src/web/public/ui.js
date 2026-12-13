@@ -194,10 +194,13 @@
         if (opt.disabled) item.disabled = true;
         item.innerHTML = `<span class="cselect-opt-text">${esc(opt.textContent)}</span><span class="cselect-opt-check">${icon('check', { size: 14 })}</span>`;
         item.onclick = () => {
+          const changed = selectEl.value !== opt.value;
           selectEl.value = opt.value;
           syncLabel();
           close();
-          selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+          if (changed) {
+            selectEl.dispatchEvent(new Event('change', { bubbles: true }));
+          }
         };
         menu.appendChild(item);
       }

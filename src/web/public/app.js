@@ -196,11 +196,15 @@
       const str = qs.toString();
       if (str) hash += `?${str}`;
     }
-    if (location.hash === hash) {
-      renderCurrentRoute();
-    } else {
-      location.hash = hash;
-    }
+    const alreadyHere = location.hash === hash || (
+      !location.hash &&
+      !recId &&
+      !params &&
+      route === 'overview' &&
+      state.route === 'overview'
+    );
+    if (alreadyHere) return;
+    location.hash = hash;
   }
 
   function highlightNav(instant = false) {
@@ -4258,6 +4262,7 @@ curl -X POST -H "x-api-key: dc_live_..." -H "Content-Type: application/json" -d 
     });
 
     $('guildSelect').onchange = (e) => {
+      if (e.target.value === state.selectedGuildId) return;
       state.selectedGuildId = e.target.value;
       syncProfileGuildLabel();
       renderCurrentRoute();
